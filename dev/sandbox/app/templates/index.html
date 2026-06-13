@@ -137,7 +137,7 @@
         <div class="bar"><span id="barFill"></span></div>
       </div>
       <div id="dlStatus" class="status"></div>
-      <a id="saveBtn" class="done-btn hidden" style="display:block;text-align:center;text-decoration:none;padding:14px;border-radius:12px;color:#fff;">Save file</a>
+      <button id="revealBtn" class="done-btn hidden" style="display:block;width:100%;text-align:center;border:none;padding:14px;border-radius:12px;color:#fff;cursor:pointer;font-size:15px;font-weight:600;">📂 Show in Finder</button>
     </div>
   </div>
 
@@ -228,7 +228,7 @@ async function startDownload(f) {
   clearError();
   $("infoCard").classList.add("hidden");
   $("dlCard").classList.remove("hidden");
-  $("saveBtn").classList.add("hidden");
+  $("revealBtn").classList.add("hidden");
   $("barFill").style.width = "0%";
   $("dlTitle").textContent = `Downloading — ${f.label} (${f.ext})`;
   $("dlStatus").innerHTML = `<span class="spinner"></span>Starting…`;
@@ -267,9 +267,9 @@ function pollProgress(jobId) {
       } else if (j.status === "done") {
         clearInterval(pollTimer);
         $("barFill").style.width = "100%";
-        $("dlStatus").textContent = "✅ Done — saved to downloads/ folder.";
-        const btn = $("saveBtn");
-        btn.href = `/file/${jobId}`;
+        $("dlStatus").textContent = "✅ Saved to your Downloads folder.";
+        const btn = $("revealBtn");
+        btn.onclick = () => fetch(`/reveal/${jobId}`).catch(() => {});
         btn.classList.remove("hidden");
         $("dlTitle").textContent = j.title || "Finished";
       } else if (j.status === "error") {

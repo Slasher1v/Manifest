@@ -9,6 +9,8 @@ with ffmpeg). Runs entirely on your machine — no cloud, no queue, no lag.
 import os
 import re
 import shutil
+import subprocess
+import sys
 import threading
 import uuid
 from pathlib import Path
@@ -24,8 +26,13 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
 BASE_DIR = Path(__file__).resolve().parent
-DOWNLOAD_DIR = BASE_DIR / "downloads"
+DOWNLOAD_DIR = BASE_DIR / "downloads"  # internal staging area (yt-dlp works here)
 DOWNLOAD_DIR.mkdir(exist_ok=True)
+
+# Finished files are moved here. Defaults to the OS "Downloads" folder; override
+# with the MANIFEST_DOWNLOAD_DIR env var.
+_sd = os.environ.get("MANIFEST_DOWNLOAD_DIR", "").strip()
+SAVE_DIR = Path(_sd).expanduser() if _sd else (Path.home() / "Downloads")
 
 # Which browser yt-dlp pulls cookies from, so it can use your logged-in session.
 # Required to unlock YouTube HD format *listings* and age-gated/private content.
@@ -281,6 +288,17 @@ def _progress_hook(job_id):
     return hook
 
 
+def _unique_path(directory, filename):
+    """Return a non-clobbering path in `directory` for `filename` (adds ' (2)' …)."""
+    base, ext = os.path.splitext(filename)
+    candidate = directory / filename
+    n = 2
+    while candidate.exists():
+        candidate = directory / f"{base} ({n}){ext}"
+        n += 1
+    return candidate
+
+
 def _run_download(job_id, url, format_selector, audio_only):
     outtmpl = str(DOWNLOAD_DIR / f"{job_id}.%(ext)s")
     opts = _base_ydl_opts()
@@ -331,10 +349,19 @@ def _run_download(job_id, url, format_selector, audio_only):
             raise RuntimeError("Download finished but no output file was found.")
 
         filepath = produced[0]
-        # Build a friendly download filename from the title.
+        # Build a friendly filename from the title (cap length for the filesystem).
         title = info.get("title") or "video"
-        safe = re.sub(r'[\\/:*?"<>|]+', "_", title).strip() or "video"
+        safe = re.sub(r'[\\/:*?"<>|]+', "_", title).strip()[:150] or "video"
         nice_name = f"{safe}{filepath.suffix}"
+
+        # Move the finished file out of staging into the user's Downloads folder.
+        try:
+            SAVE_DIR.mkdir(parents=True, exist_ok=True)
+            dest = _unique_path(SAVE_DIR, nice_name)
+            shutil.move(str(filepath), str(dest))
+            filepath = dest
+        except Exception:
+            pass  # if the move fails, keep the staged file; /file can still serve it
 
         with JOBS_LOCK:
             JOBS[job_id].update(
@@ -342,8 +369,9 @@ def _run_download(job_id, url, format_selector, audio_only):
                     "status": "done",
                     "progress": 100,
                     "filepath": str(filepath),
-                    "filename": nice_name,
+                    "filename": filepath.name,
                     "title": title,
+                    "saved_dir": str(SAVE_DIR),
                 }
             )
     except DownloadError as e:
@@ -437,6 +465,26 @@ def file(job_id):
         as_attachment=True,
         download_name=job.get("filename", "download"),
     )
+
+
+@app.route("/reveal/<job_id>")
+def reveal(job_id):
+    """Reveal the saved file in Finder / Explorer / file manager."""
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+    p = job.get("filepath") if job else None
+    if not p or not os.path.exists(p):
+        return jsonify({"error": "File not found."}), 404
+    try:
+        if sys.platform == "darwin":
+            subprocess.run(["open", "-R", p], check=False)
+        elif os.name == "nt":
+            subprocess.run(["explorer", "/select,", os.path.normpath(p)], check=False)
+        else:
+            subprocess.run(["xdg-open", os.path.dirname(p)], check=False)
+        return jsonify({"ok": True})
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": str(e)}), 500
 
 
 if __name__ == "__main__":
