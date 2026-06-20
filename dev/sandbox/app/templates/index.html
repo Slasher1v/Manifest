@@ -86,6 +86,10 @@
     padding: 10px 14px; border-radius: 10px; white-space: pre-wrap;
   }
   .done-btn { background: linear-gradient(180deg, #34c759, #2ea043); width: 100%; margin-top: 14px; }
+  .back-btn { background: transparent; border: 1px solid var(--border); color: var(--muted);
+    padding: 9px 16px; border-radius: 10px; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+  .back-btn:hover { border-color: var(--accent); color: var(--text); }
+  #newBtn { width: 100%; margin-top: 10px; }
   .spinner {
     width: 16px; height: 16px; border: 2px solid var(--border);
     border-top-color: var(--accent); border-radius: 50%; display: inline-block;
@@ -112,6 +116,7 @@
     <div id="warningBox" class="warning hidden"></div>
 
     <div id="infoCard" class="card hidden">
+      <button class="back-btn" onclick="resetToStart()" style="margin-bottom:14px;">← Back to paste a link</button>
       <div class="meta">
         <img id="thumb" alt="" />
         <div>
@@ -137,7 +142,8 @@
         <div class="bar"><span id="barFill"></span></div>
       </div>
       <div id="dlStatus" class="status"></div>
-      <a id="saveBtn" class="done-btn hidden" style="display:block;text-align:center;text-decoration:none;padding:14px;border-radius:12px;color:#fff;">Save file</a>
+      <button id="revealBtn" class="done-btn hidden" style="display:block;width:100%;text-align:center;border:none;padding:14px;border-radius:12px;color:#fff;cursor:pointer;font-size:15px;font-weight:600;">📂 Open Folder</button>
+      <button id="newBtn" class="back-btn hidden" onclick="resetToStart()">⬅ New Download</button>
     </div>
   </div>
 
@@ -158,6 +164,15 @@ function showWarning(msg) {
   box.classList.remove("hidden");
 }
 function clearWarning() { $("warningBox").classList.add("hidden"); }
+
+function resetToStart() {
+  if (pollTimer) clearInterval(pollTimer);
+  $("infoCard").classList.add("hidden");
+  $("dlCard").classList.add("hidden");
+  clearError(); clearWarning();
+  $("url").value = "";
+  $("url").focus();
+}
 
 async function fetchInfo() {
   const url = $("url").value.trim();
@@ -228,7 +243,8 @@ async function startDownload(f) {
   clearError();
   $("infoCard").classList.add("hidden");
   $("dlCard").classList.remove("hidden");
-  $("saveBtn").classList.add("hidden");
+  $("revealBtn").classList.add("hidden");
+  $("newBtn").classList.add("hidden");
   $("barFill").style.width = "0%";
   $("dlTitle").textContent = `Downloading — ${f.label} (${f.ext})`;
   $("dlStatus").innerHTML = `<span class="spinner"></span>Starting…`;
@@ -267,10 +283,11 @@ function pollProgress(jobId) {
       } else if (j.status === "done") {
         clearInterval(pollTimer);
         $("barFill").style.width = "100%";
-        $("dlStatus").textContent = "✅ Done — saved to downloads/ folder.";
-        const btn = $("saveBtn");
-        btn.href = `/file/${jobId}`;
+        $("dlStatus").textContent = "✅ Saved to your Downloads folder.";
+        const btn = $("revealBtn");
+        btn.onclick = () => fetch(`/reveal/${jobId}`).catch(() => {});
         btn.classList.remove("hidden");
+        $("newBtn").classList.remove("hidden");
         $("dlTitle").textContent = j.title || "Finished";
       } else if (j.status === "error") {
         clearInterval(pollTimer);
