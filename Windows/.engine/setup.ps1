@@ -58,6 +58,11 @@ $ManifestRepo = 'Slasher1v/Manifest'
 $ManifestPlatform = 'Windows'
 
 function Update-ManifestCode {
+    Update-ManifestCodeInner   # refresh app code from main
+    Update-YtDlp               # keep yt-dlp current on its own daily cadence
+}
+
+function Update-ManifestCodeInner {
     if ($env:MANIFEST_NO_UPDATE) { return }
     $commitFile = Join-Path $ManifestAppDir '.commit'
     $localSha = if (Test-Path $commitFile) { (Get-Content $commitFile -Raw).Trim() } else { '' }
@@ -90,6 +95,30 @@ function Update-ManifestCode {
             Write-Host "   updated."
         }
     } catch { } finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
+}
+
+# yt-dlp must stay fresh: YouTube (and others) change things every few weeks and
+# an old yt-dlp silently stops working. It's pinned only as `yt-dlp[default]`, so a
+# plain `pip install -r` never upgrades an existing copy. Upgrade it explicitly,
+# throttled to at most once per 24h (timestamp in .ytdlp_check) so launches stay
+# fast, and silent if offline. Honors MANIFEST_NO_UPDATE like the code updater.
+function Update-YtDlp {
+    if ($env:MANIFEST_NO_UPDATE) { return }
+    $py = Get-VenvPython
+    if (-not (Test-Path $py)) { return }        # no venv yet -> first-run setup installs it
+    if (-not (Have-Command 'uv')) { return }
+    $stamp = Join-Path $ManifestAppDir '.ytdlp_check'
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    if (Test-Path $stamp) {
+        try {
+            $last = [long]((Get-Content $stamp -Raw).Trim())
+            $age = $now - $last
+            if ($age -ge 0 -and $age -lt 86400) { return }   # checked within the last day
+        } catch { }
+    }
+    Set-Content -Path $stamp -Value $now -NoNewline           # stamp first so a failure doesn't retry-storm
+    Write-Host "==> Checking for a yt-dlp update..."
+    try { uv pip install --python $py --upgrade-package yt-dlp "yt-dlp[default]" *> $null } catch { }
 }
 
 # ------------------------------------------------------------------ steps

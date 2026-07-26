@@ -26,6 +26,11 @@ MANIFEST_REPO="Slasher1v/Manifest"
 MANIFEST_PLATFORM="Mac"   # the repo's top-level folder that holds this build
 
 manifest_self_update() {
+  _manifest_pull_code       # refresh app code from main (ZIP installs)
+  manifest_update_ytdlp     # keep yt-dlp current on its own daily cadence
+}
+
+_manifest_pull_code() {
   [ -n "$MANIFEST_NO_UPDATE" ] && return 0
   local local_sha latest_sha
   local_sha="$(cat .commit 2>/dev/null)"
@@ -52,6 +57,26 @@ manifest_self_update() {
     fi
   fi
   rm -rf "$tmp"
+}
+
+# yt-dlp is the one dependency that MUST stay fresh: YouTube (and others) change
+# things every few weeks and an old yt-dlp silently stops working. Unlike the app
+# code, it's pinned only as `yt-dlp[default]`, so a plain `pip install -r` never
+# upgrades an existing copy. So upgrade it explicitly here — throttled to at most
+# once per 24h (a timestamp in .ytdlp_check) so launches stay fast, and silent if
+# offline. Honors MANIFEST_NO_UPDATE like the code self-updater.
+manifest_update_ytdlp() {
+  [ -n "$MANIFEST_NO_UPDATE" ] && return 0
+  [ -x venv/bin/python ] || return 0        # no venv yet → first-run setup installs it
+  command -v uv >/dev/null 2>&1 || return 0
+  local now age; now="$(date +%s)"
+  if [ -f .ytdlp_check ]; then
+    age=$(( now - $(cat .ytdlp_check 2>/dev/null || echo 0) ))
+    [ "$age" -ge 0 ] && [ "$age" -lt 86400 ] && return 0   # checked within the last day
+  fi
+  echo "$now" > .ytdlp_check                 # stamp first so a failure doesn't retry-storm
+  echo "==> Checking for a yt-dlp update..."
+  uv pip install --python venv/bin/python --upgrade-package yt-dlp "yt-dlp[default]" >/dev/null 2>&1 || true
 }
 
 # True if the venv is complete (libraries importable) and the token helper is built.
