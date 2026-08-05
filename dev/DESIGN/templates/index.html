@@ -182,6 +182,20 @@
     background: rgba(255, 207, 107, 0.08); border: 1px solid rgba(255, 207, 107, 0.28);
     padding: 11px 14px; border-radius: 12px; white-space: pre-wrap; }
 
+  /* ---- Claude connector bar ---- */
+  .mcp-bar { margin-top: 34px; border-radius: 16px; padding: 14px 16px; }
+  .mcp-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .mcp-label { font-size: 13px; font-weight: 700; color: var(--text); white-space: nowrap; }
+  .mcp-url {
+    flex: 1; min-width: 180px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13px; color: var(--accent); background: rgba(0,0,0,0.28);
+    border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px;
+    overflow-x: auto; white-space: nowrap;
+  }
+  .mcp-copy { padding: 8px 16px; font-size: 13px; }
+  .mcp-copy.copied { color: var(--green); border-color: rgba(78,227,138,0.5); }
+  .mcp-hint { color: var(--muted); font-size: 12px; margin-top: 9px; line-height: 1.5; }
+
   .spinner { width: 15px; height: 15px; border: 2px solid rgba(255,255,255,0.25);
     border-top-color: var(--accent); border-radius: 50%; display: inline-block;
     vertical-align: -3px; margin-right: 8px; animation: spin .8s linear infinite; }
@@ -286,6 +300,16 @@
       <button id="revealBtn" class="btn btn-success btn-block hidden" style="margin-top:16px;">📂 Open Folder</button>
       <button id="newBtn" class="btn btn-ghost btn-block hidden" style="margin-top:10px;" onclick="resetToStart()">⬅ New Download</button>
     </div>
+
+    <!-- Claude connector: paste this URL into Claude Desktop → Connectors -->
+    <footer id="mcpBar" class="glass mcp-bar">
+      <div class="mcp-row">
+        <span class="mcp-label">🔌 Use in Claude</span>
+        <code id="mcpUrl" class="mcp-url">{{ mcp_url }}</code>
+        <button id="copyMcp" class="btn btn-ghost mcp-copy">Copy</button>
+      </div>
+      <div class="mcp-hint">Claude Desktop → Settings → Connectors → <b>Add custom connector</b> → paste this URL. Keep Manifest open while you use it.</div>
+    </footer>
   </div>
 
 <script>
@@ -593,6 +617,19 @@ $("fetchBtn").onclick = fetchInfo;
 $("url").addEventListener("keydown", (e) => { if (e.key === "Enter") fetchInfo(); });
 $("multiBtn").onclick = startMultiDownload;
 $("transcriptBtn").onclick = startTranscript;
+
+$("copyMcp").onclick = async () => {
+  const url = $("mcpUrl").textContent.trim();
+  try { await navigator.clipboard.writeText(url); }
+  catch (e) {
+    const r = document.createRange(); r.selectNodeContents($("mcpUrl"));
+    const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    document.execCommand("copy"); sel.removeAllRanges();
+  }
+  const b = $("copyMcp");
+  b.textContent = "Copied ✓"; b.classList.add("copied");
+  setTimeout(() => { b.textContent = "Copy"; b.classList.remove("copied"); }, 1600);
+};
 </script>
 </body>
 </html>

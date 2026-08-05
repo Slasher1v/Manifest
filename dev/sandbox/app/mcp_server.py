@@ -181,4 +181,13 @@ def get_transcript(url: str, lang: Optional[str] = None) -> dict:
 
 
 if __name__ == "__main__":
-    mcp.run()
+    # HTTP mode powers the Claude Desktop "custom connector" (paste-a-URL) flow;
+    # stdio mode is for a classic local mcpServers/`claude mcp add` registration.
+    if os.environ.get("MANIFEST_MCP_TRANSPORT", "stdio").lower() == "http":
+        mcp.run(
+            transport="http",
+            host="127.0.0.1",
+            port=int(os.environ.get("MANIFEST_MCP_PORT", "4417")),
+        )
+    else:
+        mcp.run()

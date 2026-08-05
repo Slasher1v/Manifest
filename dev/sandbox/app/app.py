@@ -6,9 +6,11 @@ supported social-media link, then downloads the chosen one locally (merging
 with ffmpeg). Runs entirely on your machine — no cloud, no queue, no lag.
 """
 
+import atexit
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -79,7 +81,58 @@ _deno = (
 )
 DENO_PATH = os.environ.get("MANIFEST_DENO", _deno) or None
 
+# The Flask port and the MCP connector both live on fixed local ports so the
+# UI can show a stable "paste this into Claude" URL.
+PORT = int(os.environ.get("MANIFEST_PORT", "8000"))
+MCP_PORT = int(os.environ.get("MANIFEST_MCP_PORT", "4417"))
+MCP_CONNECTOR_URL = f"http://127.0.0.1:{MCP_PORT}/mcp"
+
 app = Flask(__name__)
+
+# --------------------------------------------------------------------------- #
+# MCP connector — an HTTP MCP server so Claude Desktop can add Manifest as a
+# custom connector (Settings → Connectors → Add custom connector → paste URL).
+# It runs as a child process for as long as Manifest is open, and talks back to
+# this Flask app, so it reuses the same cookies / token server / Deno.
+# --------------------------------------------------------------------------- #
+_mcp_proc = None
+_mcp_started = False
+_mcp_lock = threading.Lock()
+
+
+def _port_open(port):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.4)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _ensure_mcp_server():
+    """Start the HTTP MCP server once, when Manifest is first opened."""
+    global _mcp_proc, _mcp_started
+    if os.environ.get("MANIFEST_NO_MCP"):
+        return
+    with _mcp_lock:
+        if _mcp_started:
+            return
+        _mcp_started = True
+    if _port_open(MCP_PORT):
+        return  # already serving (e.g. another Manifest window)
+    script = BASE_DIR / "mcp_server.py"
+    if not script.exists():
+        return
+    env = os.environ.copy()
+    env["MANIFEST_MCP_TRANSPORT"] = "http"
+    env["MANIFEST_MCP_PORT"] = str(MCP_PORT)
+    env["MANIFEST_URL"] = f"http://127.0.0.1:{PORT}"
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, str(script)], env=env,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except Exception:  # noqa: BLE001 — connector is best-effort, never blocks the app
+        return
+    _mcp_proc = proc
+    atexit.register(lambda: proc.terminate() if proc.poll() is None else None)
 
 # In-memory registry of running/finished download jobs.
 # job_id -> {status, progress, speed, eta, title, filepath, error}
@@ -617,7 +670,8 @@ def _run_multi_download(job_id, urls, folder_name):
 # --------------------------------------------------------------------------- #
 @app.route("/")
 def index():
-    return render_template("index.html")
+    _ensure_mcp_server()  # bring up the Claude connector while Manifest is open
+    return render_template("index.html", mcp_url=MCP_CONNECTOR_URL)
 
 
 @app.route("/bg.jpg")
@@ -813,8 +867,7 @@ def reveal(job_id):
 
 
 if __name__ == "__main__":
-    # Port is configurable so the sandbox build can run alongside the release
+    # PORT is configurable so the sandbox build can run alongside the release
     # build (e.g. release on 8000, sandbox on 8001).
-    port = int(os.environ.get("MANIFEST_PORT", "8000"))
-    print(f"\n  Manifest running →  http://127.0.0.1:{port}\n")
-    app.run(host="127.0.0.1", port=port, debug=False, threaded=True)
+    print(f"\n  Manifest running →  http://127.0.0.1:{PORT}\n")
+    app.run(host="127.0.0.1", port=PORT, debug=False, threaded=True)
