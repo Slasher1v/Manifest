@@ -6,11 +6,10 @@ supported social-media link, then downloads the chosen one locally (merging
 with ffmpeg). Runs entirely on your machine — no cloud, no queue, no lag.
 """
 
-import atexit
+import json
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import threading
@@ -81,58 +80,33 @@ _deno = (
 )
 DENO_PATH = os.environ.get("MANIFEST_DENO", _deno) or None
 
-# The Flask port and the MCP connector both live on fixed local ports so the
-# UI can show a stable "paste this into Claude" URL.
 PORT = int(os.environ.get("MANIFEST_PORT", "8000"))
-MCP_PORT = int(os.environ.get("MANIFEST_MCP_PORT", "4417"))
-MCP_CONNECTOR_URL = f"http://127.0.0.1:{MCP_PORT}/mcp"
 
 app = Flask(__name__)
 
+
 # --------------------------------------------------------------------------- #
-# MCP connector — an HTTP MCP server so Claude Desktop can add Manifest as a
-# custom connector (Settings → Connectors → Add custom connector → paste URL).
-# It runs as a child process for as long as Manifest is open, and talks back to
-# this Flask app, so it reuses the same cookies / token server / Deno.
+# Claude connector — register Manifest as a LOCAL MCP server in Claude Desktop's
+# config so it shows up under Settings → Connectors. Claude launches the MCP
+# server (mcp_server.py) on demand over stdio, using this same venv Python, and
+# it talks back to this app — reusing its cookies / token server / Deno. The UI
+# "Connect to Claude" button drives the routes below (no URL, no https needed).
 # --------------------------------------------------------------------------- #
-_mcp_proc = None
-_mcp_started = False
-_mcp_lock = threading.Lock()
+def _claude_config_path():
+    override = os.environ.get("MANIFEST_CLAUDE_CONFIG", "").strip()
+    if override:
+        return Path(override).expanduser()
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
+    if os.name == "nt":
+        return Path(os.environ.get("APPDATA", "")) / "Claude" / "claude_desktop_config.json"
+    return Path.home() / ".config" / "Claude" / "claude_desktop_config.json"
 
 
-def _port_open(port):
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(0.4)
-        return s.connect_ex(("127.0.0.1", port)) == 0
-
-
-def _ensure_mcp_server():
-    """Start the HTTP MCP server once, when Manifest is first opened."""
-    global _mcp_proc, _mcp_started
-    if os.environ.get("MANIFEST_NO_MCP"):
-        return
-    with _mcp_lock:
-        if _mcp_started:
-            return
-        _mcp_started = True
-    if _port_open(MCP_PORT):
-        return  # already serving (e.g. another Manifest window)
-    script = BASE_DIR / "mcp_server.py"
-    if not script.exists():
-        return
-    env = os.environ.copy()
-    env["MANIFEST_MCP_TRANSPORT"] = "http"
-    env["MANIFEST_MCP_PORT"] = str(MCP_PORT)
-    env["MANIFEST_URL"] = f"http://127.0.0.1:{PORT}"
-    try:
-        proc = subprocess.Popen(
-            [sys.executable, str(script)], env=env,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-    except Exception:  # noqa: BLE001 — connector is best-effort, never blocks the app
-        return
-    _mcp_proc = proc
-    atexit.register(lambda: proc.terminate() if proc.poll() is None else None)
+def _mcp_command():
+    # The interpreter currently running Manifest IS the venv Python (has fastmcp),
+    # so Claude can launch the MCP server with it directly — paths auto-detected.
+    return sys.executable, [str(BASE_DIR / "mcp_server.py")]
 
 # In-memory registry of running/finished download jobs.
 # job_id -> {status, progress, speed, eta, title, filepath, error}
@@ -670,8 +644,68 @@ def _run_multi_download(job_id, urls, folder_name):
 # --------------------------------------------------------------------------- #
 @app.route("/")
 def index():
-    _ensure_mcp_server()  # bring up the Claude connector while Manifest is open
-    return render_template("index.html", mcp_url=MCP_CONNECTOR_URL)
+    return render_template("index.html")
+
+
+@app.route("/mcp/status")
+def mcp_status():
+    """Is Manifest currently registered in Claude Desktop's config?"""
+    cfg = _claude_config_path()
+    connected = False
+    if cfg.exists():
+        try:
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            connected = "manifest" in ((data or {}).get("mcpServers") or {})
+        except Exception:  # noqa: BLE001
+            connected = False
+    return jsonify({"connected": connected, "claude_installed": cfg.parent.exists()})
+
+
+@app.route("/mcp/connect", methods=["POST"])
+def mcp_connect():
+    """Add Manifest to Claude Desktop's local MCP servers (one-click setup)."""
+    cfg = _claude_config_path()
+    if not cfg.parent.exists():
+        return jsonify({"error": "Claude Desktop wasn't found on this computer."}), 400
+    data = {}
+    if cfg.exists():
+        try:
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 — malformed/empty; we'll start fresh but keep a backup
+            data = {}
+        try:
+            cfg.with_name(cfg.name + ".manifest-bak").write_text(
+                cfg.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    if not isinstance(data, dict):
+        data = {}
+    cmd, args = _mcp_command()
+    data.setdefault("mcpServers", {})
+    data["mcpServers"]["manifest"] = {"command": cmd, "args": args}
+    try:
+        cfg.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": _clean(str(e))}), 500
+    return jsonify({"ok": True})
+
+
+@app.route("/mcp/disconnect", methods=["POST"])
+def mcp_disconnect():
+    """Remove Manifest from Claude Desktop's config."""
+    cfg = _claude_config_path()
+    if cfg.exists():
+        try:
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and "mcpServers" in data:
+                data["mcpServers"].pop("manifest", None)
+                if not data["mcpServers"]:
+                    del data["mcpServers"]
+                cfg.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+    return jsonify({"ok": True})
 
 
 @app.route("/bg.jpg")
