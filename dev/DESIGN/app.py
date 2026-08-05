@@ -23,7 +23,7 @@ from flask import (
     send_file,
 )
 from yt_dlp import YoutubeDL
-from yt_dlp.utils import DownloadError
+from yt_dlp.utils import DownloadError, download_range_func
 
 BASE_DIR = Path(__file__).resolve().parent
 DOWNLOAD_DIR = BASE_DIR / "downloads"  # internal staging area (yt-dlp works here)
@@ -299,7 +299,47 @@ def _unique_path(directory, filename):
     return candidate
 
 
-def _run_download(job_id, url, format_selector, audio_only):
+def _unique_dir(directory, name):
+    """Return a non-clobbering folder path in `directory` (adds ' (2)' …)."""
+    candidate = directory / name
+    n = 2
+    while candidate.exists():
+        candidate = directory / f"{name} ({n})"
+        n += 1
+    return candidate
+
+
+def _sanitize_name(name, fallback="video", limit=150):
+    """Strip characters illegal in filenames on macOS/Windows; cap length."""
+    safe = re.sub(r'[\\/:*?"<>|]+', "_", name or "").strip()
+    return safe[:limit] or fallback
+
+
+def _clip_tag(start, end):
+    """Filename-safe label for a trimmed section, e.g. '1m30s-2m05s'."""
+    def fmt(t):
+        t = int(round(t))
+        return f"{t // 60}m{t % 60:02d}s"
+    return f"{fmt(start)}-{fmt(end)}"
+
+
+def _ydl_download(opts, url):
+    """Download one URL, retrying once without cookies if the browser cookie
+    store can't be read (Windows Chrome 127+). Returns the info dict."""
+    try:
+        with YoutubeDL(opts) as ydl:
+            return ydl.extract_info(url, download=True)
+    except DownloadError as e:
+        if _looks_like_cookie_failure(str(e)) and (
+            "cookiesfrombrowser" in opts or "cookiefile" in opts
+        ):
+            retry = {k: v for k, v in opts.items() if k not in ("cookiesfrombrowser", "cookiefile")}
+            with YoutubeDL(retry) as ydl:
+                return ydl.extract_info(url, download=True)
+        raise
+
+
+def _run_download(job_id, url, format_selector, audio_only, clip=None):
     outtmpl = str(DOWNLOAD_DIR / f"{job_id}.%(ext)s")
     opts = _base_ydl_opts()
     opts.update(
@@ -310,6 +350,14 @@ def _run_download(job_id, url, format_selector, audio_only):
             "merge_output_format": "mp4",
         }
     )
+    if clip:
+        # Download only the requested time window. force_keyframes_at_cuts makes
+        # the cut frame-accurate (re-encodes the boundary) instead of snapping to
+        # the nearest keyframe. For range-capable sites (YouTube etc.) yt-dlp
+        # fetches only the bytes for that window, so it's fast and small.
+        start, end = clip
+        opts["download_ranges"] = download_range_func(None, [(start, end)])
+        opts["force_keyframes_at_cuts"] = True
     if audio_only:
         # Extract/convert the audio stream to mp3.
         opts["postprocessors"] = [
@@ -322,20 +370,7 @@ def _run_download(job_id, url, format_selector, audio_only):
         opts.pop("merge_output_format", None)
 
     try:
-        try:
-            with YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-        except DownloadError as e:
-            # Same cookie fallback as /info: if the browser cookie store can't
-            # be read, retry once without cookies so non-cookied downloads work.
-            if _looks_like_cookie_failure(str(e)) and (
-                "cookiesfrombrowser" in opts or "cookiefile" in opts
-            ):
-                retry = {k: v for k, v in opts.items() if k not in ("cookiesfrombrowser", "cookiefile")}
-                with YoutubeDL(retry) as ydl:
-                    info = ydl.extract_info(url, download=True)
-            else:
-                raise
+        info = _ydl_download(opts, url)
         if info.get("_type") == "playlist" and info.get("entries"):
             info = info["entries"][0]
 
@@ -351,7 +386,9 @@ def _run_download(job_id, url, format_selector, audio_only):
         filepath = produced[0]
         # Build a friendly filename from the title (cap length for the filesystem).
         title = info.get("title") or "video"
-        safe = re.sub(r'[\\/:*?"<>|]+', "_", title).strip()[:150] or "video"
+        safe = _sanitize_name(title)
+        if clip:
+            safe = f"{safe} [{_clip_tag(*clip)}]"
         nice_name = f"{safe}{filepath.suffix}"
 
         # Move the finished file out of staging into the user's Downloads folder.
@@ -382,12 +419,93 @@ def _run_download(job_id, url, format_selector, audio_only):
             JOBS[job_id].update({"status": "error", "error": _clean(str(e))})
 
 
+def _multi_hook(job_id):
+    """Progress hook for batch downloads — tracks the CURRENT item's progress."""
+    def hook(d):
+        with JOBS_LOCK:
+            job = JOBS.get(job_id)
+            if not job:
+                return
+            status = d.get("status")
+            if status == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate")
+                downloaded = d.get("downloaded_bytes", 0)
+                job["progress"] = round(downloaded / total * 100, 1) if total else 0
+                job["speed"] = _human_size(d.get("speed")) and (_human_size(d.get("speed")) + "/s")
+                job["eta"] = d.get("eta")
+                info = d.get("info_dict") or {}
+                if info.get("title"):
+                    job["current_title"] = info["title"]
+            elif status == "finished":
+                job["progress"] = 100
+    return hook
+
+
+def _run_multi_download(job_id, urls, folder_name):
+    """Download several URLs (best quality) into one user-named folder."""
+    safe_folder = _sanitize_name(folder_name, fallback="Manifest Batch", limit=100)
+    try:
+        SAVE_DIR.mkdir(parents=True, exist_ok=True)
+        target = _unique_dir(SAVE_DIR, safe_folder)
+        target.mkdir(parents=True, exist_ok=True)
+    except Exception as e:  # noqa: BLE001
+        with JOBS_LOCK:
+            JOBS[job_id].update({"status": "error", "error": _clean(str(e))})
+        return
+
+    completed, failed = [], []
+    for i, url in enumerate(urls, 1):
+        with JOBS_LOCK:
+            JOBS[job_id].update(
+                {"status": "downloading", "index": i, "progress": 0,
+                 "current_title": None, "speed": None, "eta": None}
+            )
+        opts = _base_ydl_opts()
+        opts.update(
+            {
+                "outtmpl": str(target / "%(title).150B.%(ext)s"),
+                "format": "bv*+ba/b",  # best video+audio, fall back to best single
+                "merge_output_format": "mp4",
+                "progress_hooks": [_multi_hook(job_id)],
+            }
+        )
+        try:
+            info = _ydl_download(opts, url)
+            if info.get("_type") == "playlist" and info.get("entries"):
+                info = info["entries"][0]
+            completed.append(info.get("title") or url)
+        except Exception as e:  # noqa: BLE001 — one bad link shouldn't kill the batch
+            failed.append({"url": url, "error": _clean(str(e))})
+        with JOBS_LOCK:
+            JOBS[job_id].update({"completed": list(completed), "failed": list(failed)})
+
+    with JOBS_LOCK:
+        JOBS[job_id].update(
+            {
+                "status": "done",
+                "progress": 100,
+                "filepath": str(target),
+                "filename": target.name,
+                "saved_dir": str(target),
+                "folder": target.name,
+                "completed": completed,
+                "failed": failed,
+            }
+        )
+
+
 # --------------------------------------------------------------------------- #
 # Routes
 # --------------------------------------------------------------------------- #
 @app.route("/")
 def index():
     return render_template("index.html")
+
+
+@app.route("/bg.jpg")
+def background():
+    """Serve the app background (lives in templates/ so it rides the updater)."""
+    return send_file(BASE_DIR / "templates" / "bg.jpg")
 
 
 @app.route("/info", methods=["POST"])
@@ -423,6 +541,18 @@ def download():
         # Progressive stream already has audio.
         selector = format_id
 
+    # Optional trim: download only the section between start & end (seconds).
+    clip = None
+    try:
+        start = body.get("start")
+        end = body.get("end")
+        if start is not None and end is not None:
+            start, end = float(start), float(end)
+            if end > start >= 0:
+                clip = (start, end)
+    except (TypeError, ValueError):
+        clip = None
+
     job_id = uuid.uuid4().hex[:12]
     with JOBS_LOCK:
         JOBS[job_id] = {
@@ -436,7 +566,47 @@ def download():
 
     t = threading.Thread(
         target=_run_download,
-        args=(job_id, url, selector, audio_only),
+        args=(job_id, url, selector, audio_only, clip),
+        daemon=True,
+    )
+    t.start()
+    return jsonify({"job_id": job_id})
+
+
+@app.route("/download_multi", methods=["POST"])
+def download_multi():
+    body = request.json or {}
+    raw = body.get("urls")
+    if isinstance(raw, str):
+        raw = raw.splitlines()
+    urls = [u.strip() for u in (raw or []) if u and u.strip()]
+    folder = (body.get("folder") or "").strip()
+    if not urls:
+        return jsonify({"error": "Paste at least one link."}), 400
+    if not folder:
+        return jsonify({"error": "Please name the folder for these videos."}), 400
+
+    job_id = uuid.uuid4().hex[:12]
+    with JOBS_LOCK:
+        JOBS[job_id] = {
+            "status": "queued",
+            "multi": True,
+            "total": len(urls),
+            "index": 0,
+            "progress": 0,
+            "speed": None,
+            "eta": None,
+            "current_title": None,
+            "completed": [],
+            "failed": [],
+            "folder": folder,
+            "error": None,
+            "filepath": None,
+        }
+
+    t = threading.Thread(
+        target=_run_multi_download,
+        args=(job_id, urls, folder),
         daemon=True,
     )
     t.start()
@@ -476,12 +646,17 @@ def reveal(job_id):
     if not p or not os.path.exists(p):
         return jsonify({"error": "File not found."}), 404
     try:
+        is_dir = os.path.isdir(p)
         if sys.platform == "darwin":
-            subprocess.run(["open", "-R", p], check=False)
+            # Open the folder itself (multi), or reveal the file in its folder.
+            subprocess.run(["open", p] if is_dir else ["open", "-R", p], check=False)
         elif os.name == "nt":
-            subprocess.run(["explorer", "/select,", os.path.normpath(p)], check=False)
+            if is_dir:
+                subprocess.run(["explorer", os.path.normpath(p)], check=False)
+            else:
+                subprocess.run(["explorer", "/select,", os.path.normpath(p)], check=False)
         else:
-            subprocess.run(["xdg-open", os.path.dirname(p)], check=False)
+            subprocess.run(["xdg-open", p if is_dir else os.path.dirname(p)], check=False)
         return jsonify({"ok": True})
     except Exception as e:  # noqa: BLE001
         return jsonify({"error": str(e)}), 500

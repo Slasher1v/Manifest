@@ -6,117 +6,235 @@
 <title>Manifest — local video downloader</title>
 <style>
   :root {
-    --bg: #0d1117;
-    --panel: #161b22;
-    --panel-2: #1c2330;
-    --border: #2a3340;
-    --text: #e6edf3;
-    --muted: #8b949e;
-    --accent: #6e8bff;
-    --accent-2: #4f6bff;
-    --green: #2ea043;
-    --red: #f85149;
+    --text: #eaf1ff;
+    --muted: rgba(214, 227, 248, 0.62);
+    --accent: #56c7ff;
+    --accent-2: #3a97ff;
+    --glass: rgba(19, 28, 47, 0.52);
+    --glass-2: rgba(30, 42, 66, 0.42);
+    --border: rgba(255, 255, 255, 0.13);
+    --border-hi: rgba(255, 255, 255, 0.26);
+    --red: #ff6f6f;
+    --green: #4ee38a;
+    --amber: #ffcf6b;
   }
   * { box-sizing: border-box; }
+  html, body { height: 100%; }
   body {
     margin: 0;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-    background: radial-gradient(1200px 600px at 50% -10%, #15203a 0%, var(--bg) 55%);
     color: var(--text);
     min-height: 100vh;
+    overflow-x: hidden;
   }
-  .wrap { max-width: 820px; margin: 0 auto; padding: 48px 20px 80px; }
-  header { text-align: center; margin-bottom: 32px; }
+  /* Night-city background + darkening wash for legibility. */
+  body::before {
+    content: ""; position: fixed; inset: 0; z-index: -2;
+    background: url('/bg.jpg') center / cover no-repeat fixed;
+  }
+  body::after {
+    content: ""; position: fixed; inset: 0; z-index: -1;
+    background: linear-gradient(180deg,
+      rgba(6, 11, 26, 0.35) 0%, rgba(6, 11, 26, 0.66) 55%, rgba(5, 9, 22, 0.86) 100%);
+  }
+
+  .wrap { max-width: 760px; margin: 0 auto; padding: 46px 20px 90px; }
+  header { text-align: center; margin-bottom: 22px; }
   .logo {
-    font-size: 30px; font-weight: 800; letter-spacing: -0.5px;
-    background: linear-gradient(90deg, #8aa0ff, #c08bff);
+    font-size: 32px; font-weight: 800; letter-spacing: -0.5px;
+    background: linear-gradient(90deg, #d6efff, #7cc0ff);
     -webkit-background-clip: text; background-clip: text; color: transparent;
+    text-shadow: 0 2px 30px rgba(90, 180, 255, 0.25);
   }
-  .tag { color: var(--muted); font-size: 14px; margin-top: 6px; }
-  .searchbar { display: flex; gap: 10px; margin-bottom: 8px; }
-  input[type="text"] {
-    flex: 1; background: var(--panel); border: 1px solid var(--border);
-    color: var(--text); padding: 14px 16px; border-radius: 12px; font-size: 15px;
-    outline: none; transition: border-color .15s;
+  .tag { color: var(--muted); font-size: 13.5px; margin-top: 7px; }
+
+  /* ---- glass surfaces ---- */
+  .glass {
+    background: var(--glass);
+    -webkit-backdrop-filter: blur(22px) saturate(150%);
+    backdrop-filter: blur(22px) saturate(150%);
+    border: 1px solid var(--border);
+    box-shadow: 0 10px 44px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   }
-  input[type="text"]:focus { border-color: var(--accent); }
-  button {
-    border: none; cursor: pointer; font-size: 15px; font-weight: 600;
-    border-radius: 12px; padding: 14px 22px; color: white;
-    background: linear-gradient(180deg, var(--accent), var(--accent-2));
-    transition: filter .15s, opacity .15s;
+
+  /* ---- segmented tabs ---- */
+  .tabsbar { display: flex; justify-content: center; margin-bottom: 22px; }
+  .tabs {
+    display: inline-flex; gap: 4px; padding: 5px; border-radius: 16px;
+    background: rgba(255, 255, 255, 0.06); border: 1px solid var(--border);
+    -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
   }
-  button:hover { filter: brightness(1.08); }
-  button:disabled { opacity: .5; cursor: not-allowed; }
-  .hint { color: var(--muted); font-size: 12.5px; text-align: center; margin-top: 4px; }
-  .card {
-    background: var(--panel); border: 1px solid var(--border);
-    border-radius: 16px; padding: 18px; margin-top: 24px;
+  .tab {
+    border: none; background: transparent; color: var(--muted);
+    padding: 9px 22px; border-radius: 12px; font-weight: 600; font-size: 14px;
+    cursor: pointer; transition: color .18s, background .18s, box-shadow .18s;
   }
+  .tab:hover { color: var(--text); }
+  .tab.active {
+    color: #fff;
+    background: linear-gradient(180deg, rgba(86, 199, 255, 0.30), rgba(58, 151, 255, 0.20));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 4px 16px rgba(58, 151, 255, 0.28);
+  }
+
+  /* ---- inputs ---- */
+  input[type="text"], textarea {
+    width: 100%; background: rgba(255, 255, 255, 0.06); border: 1px solid var(--border);
+    color: var(--text); padding: 14px 16px; border-radius: 14px; font-size: 15px;
+    outline: none; transition: border-color .16s, background .16s; font-family: inherit;
+  }
+  input::placeholder, textarea::placeholder { color: rgba(214, 227, 248, 0.4); }
+  input[type="text"]:focus, textarea:focus {
+    border-color: rgba(120, 210, 255, 0.6); background: rgba(255, 255, 255, 0.09);
+  }
+  textarea { resize: vertical; min-height: 108px; line-height: 1.5; }
+
+  .searchbar { display: flex; gap: 10px; }
+  .searchbar input { flex: 1; }
+
+  /* ---- liquid-glass buttons ---- */
+  .btn {
+    border: 1px solid var(--border-hi); cursor: pointer; font-size: 15px; font-weight: 600;
+    border-radius: 14px; padding: 14px 22px; color: var(--text);
+    background: rgba(255, 255, 255, 0.08);
+    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    transition: background .18s, border-color .18s, box-shadow .18s, transform .12s, opacity .15s;
+  }
+  .btn:hover { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.34); transform: translateY(-1px); }
+  .btn:active { transform: translateY(0); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; transform: none; }
+  .btn-primary {
+    color: #eaf6ff;
+    background: linear-gradient(180deg, rgba(86, 199, 255, 0.40), rgba(58, 151, 255, 0.30));
+    border-color: rgba(120, 210, 255, 0.5);
+    box-shadow: 0 6px 24px rgba(58, 151, 255, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  }
+  .btn-primary:hover {
+    background: linear-gradient(180deg, rgba(86, 199, 255, 0.55), rgba(58, 151, 255, 0.44));
+    box-shadow: 0 9px 30px rgba(58, 151, 255, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.38);
+  }
+  .btn-success {
+    color: #06210f;
+    background: linear-gradient(180deg, rgba(78, 227, 138, 0.92), rgba(46, 190, 110, 0.85));
+    border-color: rgba(120, 240, 170, 0.55);
+    box-shadow: 0 8px 26px rgba(46, 190, 110, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  }
+  .btn-block { display: block; width: 100%; text-align: center; }
+  .btn-ghost { background: transparent; border-color: var(--border); color: var(--muted); padding: 10px 16px; font-size: 13.5px; }
+  .btn-ghost:hover { border-color: rgba(120, 210, 255, 0.5); color: var(--text); background: rgba(255,255,255,0.05); }
+
+  .hint { color: var(--muted); font-size: 12.5px; text-align: center; margin-top: 10px; }
+  .hint code { background: rgba(255,255,255,0.08); padding: 1px 6px; border-radius: 6px; }
+
+  /* ---- cards ---- */
+  .card { border-radius: 20px; padding: 20px; margin-top: 22px; }
+  .stack > * + * { margin-top: 12px; }
   .meta { display: flex; gap: 16px; align-items: flex-start; }
-  .meta img { width: 160px; border-radius: 10px; object-fit: cover; background: #000; }
-  .meta .title { font-size: 17px; font-weight: 700; line-height: 1.3; }
+  .meta img { width: 168px; border-radius: 12px; object-fit: cover; background: #000; }
+  .meta .title { font-size: 17px; font-weight: 700; line-height: 1.32; }
   .meta .sub { color: var(--muted); font-size: 13px; margin-top: 6px; }
   .pill {
-    display: inline-block; background: var(--panel-2); border: 1px solid var(--border);
-    color: var(--muted); font-size: 11.5px; padding: 3px 8px; border-radius: 999px;
-    margin-right: 6px; margin-top: 8px;
+    display: inline-block; background: rgba(255,255,255,0.07); border: 1px solid var(--border);
+    color: var(--muted); font-size: 11.5px; padding: 3px 9px; border-radius: 999px; margin-top: 8px;
   }
-  .section-title { font-size: 13px; color: var(--muted); margin: 22px 0 10px;
-    text-transform: uppercase; letter-spacing: .6px; }
-  .formats { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px,1fr)); gap: 10px; }
+  .section-title { font-size: 12px; color: var(--muted); margin: 22px 0 10px;
+    text-transform: uppercase; letter-spacing: .7px; }
+
+  /* ---- trim block ---- */
+  .trim { margin-top: 20px; padding: 16px; border-radius: 16px;
+    background: rgba(86,199,255,0.06); border: 1px solid rgba(120,210,255,0.22); }
+  .trim-row { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+  .trim-field { display: flex; flex-direction: column; gap: 6px; }
+  .trim-field label { font-size: 12px; color: var(--muted); }
+  .trim-field input { width: 118px; text-align: center; letter-spacing: .5px; }
+  .trim-arrow { color: var(--muted); padding-bottom: 12px; font-size: 18px; }
+  .trim-dur { color: var(--muted); font-size: 12.5px; padding-bottom: 12px; margin-left: auto; }
+
+  /* ---- format grid ---- */
+  .formats { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 10px; }
   .fmt {
-    background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px;
-    padding: 12px 14px; cursor: pointer; transition: border-color .15s, transform .1s;
+    background: rgba(255,255,255,0.05); border: 1px solid var(--border); border-radius: 14px;
+    padding: 13px 15px; cursor: pointer; transition: border-color .16s, background .16s, transform .1s;
     display: flex; flex-direction: column; gap: 4px;
   }
-  .fmt:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .fmt:hover { border-color: rgba(120,210,255,0.55); background: rgba(86,199,255,0.10); transform: translateY(-1px); }
   .fmt .lbl { font-weight: 700; font-size: 15px; }
   .fmt .det { color: var(--muted); font-size: 12px; }
   .fmt .badge { font-size: 10.5px; color: var(--accent); font-weight: 600; }
-  .progress-wrap { margin-top: 8px; }
-  .bar { height: 10px; background: var(--panel-2); border-radius: 999px; overflow: hidden; }
-  .bar > span { display: block; height: 100%; width: 0%;
-    background: linear-gradient(90deg, var(--accent), #c08bff); transition: width .25s; }
-  .status { color: var(--muted); font-size: 13px; margin-top: 10px; }
-  .error { color: var(--red); font-size: 14px; margin-top: 14px; white-space: pre-wrap; }
-  .warning {
-    color: #f0b132; font-size: 13.5px; margin-top: 14px;
-    background: rgba(240, 177, 50, 0.08); border: 1px solid rgba(240, 177, 50, 0.25);
-    padding: 10px 14px; border-radius: 10px; white-space: pre-wrap;
-  }
-  .done-btn { background: linear-gradient(180deg, #34c759, #2ea043); width: 100%; margin-top: 14px; }
-  .back-btn { background: transparent; border: 1px solid var(--border); color: var(--muted);
-    padding: 9px 16px; border-radius: 10px; font-size: 13.5px; font-weight: 600; cursor: pointer; }
-  .back-btn:hover { border-color: var(--accent); color: var(--text); }
-  #newBtn { width: 100%; margin-top: 10px; }
-  .spinner {
-    width: 16px; height: 16px; border: 2px solid var(--border);
+
+  /* ---- progress ---- */
+  .bar { height: 10px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden; margin-top: 4px; }
+  .bar > span { display: block; height: 100%; width: 0%; border-radius: 999px;
+    background: linear-gradient(90deg, var(--accent), #9b7bff); transition: width .25s; }
+  .status { color: var(--muted); font-size: 13.5px; margin-top: 12px; }
+  .count-chip { display:inline-block; font-size:12px; color:var(--accent); font-weight:700;
+    background: rgba(86,199,255,0.12); border:1px solid rgba(120,210,255,0.3);
+    padding: 2px 10px; border-radius: 999px; margin-bottom: 8px; }
+  .multi-list { margin-top: 12px; font-size: 13px; }
+  .multi-list .ok { color: var(--green); }
+  .multi-list .bad { color: var(--red); }
+  .multi-list div { padding: 2px 0; }
+
+  .error { color: var(--red); font-size: 14px; margin-top: 14px; white-space: pre-wrap;
+    background: rgba(255,111,111,0.08); border: 1px solid rgba(255,111,111,0.28);
+    padding: 12px 14px; border-radius: 12px; }
+  .warning { color: var(--amber); font-size: 13.5px; margin-top: 14px;
+    background: rgba(255, 207, 107, 0.08); border: 1px solid rgba(255, 207, 107, 0.28);
+    padding: 11px 14px; border-radius: 12px; white-space: pre-wrap; }
+
+  .spinner { width: 15px; height: 15px; border: 2px solid rgba(255,255,255,0.25);
     border-top-color: var(--accent); border-radius: 50%; display: inline-block;
-    vertical-align: -3px; margin-right: 8px; animation: spin .8s linear infinite;
-  }
+    vertical-align: -3px; margin-right: 8px; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .hidden { display: none; }
+  .hidden { display: none !important; }
+
+  @media (max-width: 560px) {
+    .meta { flex-direction: column; }
+    .meta img { width: 100%; }
+    .trim-dur { margin-left: 0; }
+  }
 </style>
 </head>
 <body>
   <div class="wrap">
     <header>
       <div class="logo">⬇ Manifest</div>
-      <div class="tag">Paste a link from any site — download it locally, no cloud, no lag.</div>
+      <div class="tag">Paste a link — download it locally. No cloud, no queue, no lag.</div>
     </header>
 
-    <div class="searchbar">
-      <input id="url" type="text" placeholder="https://…  (YouTube, TikTok, Instagram, X, Reddit, …)" autocomplete="off" />
-      <button id="fetchBtn">Fetch</button>
+    <div class="tabsbar">
+      <div class="tabs">
+        <button class="tab active" data-mode="single">Single</button>
+        <button class="tab" data-mode="multi">Multiple</button>
+        <button class="tab" data-mode="clip">Clip</button>
+      </div>
     </div>
-    <div class="hint">Tip: press Enter to fetch. Files are saved to the <code>downloads/</code> folder and offered as a browser download.</div>
+
+    <!-- SINGLE + CLIP: paste one link, then pick a format -->
+    <div id="fetchPanel">
+      <div class="searchbar">
+        <input id="url" type="text" placeholder="https://…  (YouTube, TikTok, Instagram, X, Reddit, …)" autocomplete="off" />
+        <button id="fetchBtn" class="btn btn-primary">Fetch</button>
+      </div>
+      <div class="hint" id="fetchHint">Tip: press Enter to fetch. Files are saved to your <code>Downloads</code> folder.</div>
+    </div>
+
+    <!-- MULTIPLE: many links → one named folder -->
+    <div id="multiPanel" class="hidden">
+      <div class="glass card stack">
+        <textarea id="multiUrls" placeholder="Paste one link per line…&#10;https://…&#10;https://…&#10;https://…"></textarea>
+        <input id="folderName" type="text" placeholder="Folder name for these videos (e.g. Road Trip Playlist)" autocomplete="off" />
+        <button id="multiBtn" class="btn btn-primary btn-block">⬇ Download all</button>
+      </div>
+      <div class="hint">Manifest makes a new folder by that name inside your <code>Downloads</code> and saves every video (best quality) into it.</div>
+    </div>
 
     <div id="errorBox" class="error hidden"></div>
     <div id="warningBox" class="warning hidden"></div>
 
-    <div id="infoCard" class="card hidden">
-      <button class="back-btn" onclick="resetToStart()" style="margin-bottom:14px;">← Back to paste a link</button>
+    <!-- INFO / format picker (single + clip) -->
+    <div id="infoCard" class="glass card hidden">
+      <button class="btn btn-ghost" onclick="resetToStart()" style="margin-bottom:16px;">← Back</button>
       <div class="meta">
         <img id="thumb" alt="" />
         <div>
@@ -124,6 +242,24 @@
           <div id="vsub" class="sub"></div>
           <div id="vpills"></div>
         </div>
+      </div>
+
+      <!-- CLIP mode: set the section to keep -->
+      <div id="trimBlock" class="trim hidden">
+        <div class="section-title" style="margin:0 0 12px;">✂ Trim — download only this section</div>
+        <div class="trim-row">
+          <div class="trim-field">
+            <label for="clipStart">Start</label>
+            <input id="clipStart" type="text" placeholder="0:00" />
+          </div>
+          <span class="trim-arrow">→</span>
+          <div class="trim-field">
+            <label for="clipEnd">End</label>
+            <input id="clipEnd" type="text" placeholder="0:00" />
+          </div>
+          <span id="trimDur" class="trim-dur"></span>
+        </div>
+        <div class="hint" style="text-align:left;margin-top:10px;">Accepts <code>1:30</code>, <code>1:05:20</code>, or seconds. Then pick a quality — only that slice downloads.</div>
       </div>
 
       <div id="videoSection">
@@ -136,57 +272,80 @@
       </div>
     </div>
 
-    <div id="dlCard" class="card hidden">
+    <!-- DOWNLOAD progress (single, clip, multi) -->
+    <div id="dlCard" class="glass card hidden">
+      <div id="dlCount" class="count-chip hidden"></div>
       <div id="dlTitle" class="title"></div>
-      <div class="progress-wrap">
-        <div class="bar"><span id="barFill"></span></div>
-      </div>
+      <div class="bar"><span id="barFill"></span></div>
       <div id="dlStatus" class="status"></div>
-      <button id="revealBtn" class="done-btn hidden" style="display:block;width:100%;text-align:center;border:none;padding:14px;border-radius:12px;color:#fff;cursor:pointer;font-size:15px;font-weight:600;">📂 Open Folder</button>
-      <button id="newBtn" class="back-btn hidden" onclick="resetToStart()">⬅ New Download</button>
+      <div id="multiList" class="multi-list hidden"></div>
+      <button id="revealBtn" class="btn btn-success btn-block hidden" style="margin-top:16px;">📂 Open Folder</button>
+      <button id="newBtn" class="btn btn-ghost btn-block hidden" style="margin-top:10px;" onclick="resetToStart()">⬅ New Download</button>
     </div>
   </div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 let currentUrl = "";
+let mode = "single";          // single | multi | clip
+let videoDuration = 0;
+let pollTimer = null;
 
-function showError(msg) {
-  const box = $("errorBox");
-  box.textContent = msg;
-  box.classList.remove("hidden");
-}
+/* ---------- helpers ---------- */
+function showError(msg) { const b = $("errorBox"); b.textContent = msg; b.classList.remove("hidden"); }
 function clearError() { $("errorBox").classList.add("hidden"); }
-function showWarning(msg) {
-  const box = $("warningBox");
-  if (!msg) { box.classList.add("hidden"); return; }
-  box.textContent = msg;
-  box.classList.remove("hidden");
-}
+function showWarning(msg) { const b = $("warningBox"); if (!msg) { b.classList.add("hidden"); return; } b.textContent = msg; b.classList.remove("hidden"); }
 function clearWarning() { $("warningBox").classList.add("hidden"); }
+
+function parseTime(s) {
+  s = (s || "").trim();
+  if (!s) return null;
+  if (/^\d+(\.\d+)?$/.test(s)) return parseFloat(s);
+  const parts = s.split(":");
+  if (parts.some(p => p.trim() === "" || isNaN(p))) return NaN;
+  return parts.reduce((acc, p) => acc * 60 + parseFloat(p), 0);
+}
+function formatTime(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  const pad = (n) => String(n).padStart(2, "0");
+  return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+}
+
+/* ---------- tabs ---------- */
+function setMode(m) {
+  mode = m;
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.mode === m));
+  const isMulti = m === "multi";
+  $("fetchPanel").classList.toggle("hidden", isMulti);
+  $("multiPanel").classList.toggle("hidden", !isMulti);
+  $("fetchHint").textContent = (m === "clip")
+    ? "Paste a link — you'll set the start & end times after it loads."
+    : "Tip: press Enter to fetch. Files are saved to your Downloads folder.";
+  resetToStart();
+}
 
 function resetToStart() {
   if (pollTimer) clearInterval(pollTimer);
   $("infoCard").classList.add("hidden");
   $("dlCard").classList.add("hidden");
+  $("multiList").classList.add("hidden");
   clearError(); clearWarning();
-  $("url").value = "";
-  $("url").focus();
+  if (mode !== "multi") { $("url").focus(); }
 }
 
+/* ---------- fetch info (single + clip) ---------- */
 async function fetchInfo() {
   const url = $("url").value.trim();
   if (!url) return;
-  clearError();
-  clearWarning();
+  clearError(); clearWarning();
   $("infoCard").classList.add("hidden");
   $("dlCard").classList.add("hidden");
   $("fetchBtn").disabled = true;
   $("fetchBtn").textContent = "Fetching…";
   try {
     const res = await fetch("/info", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
+      method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url }),
     });
     const data = await res.json();
@@ -212,13 +371,22 @@ function renderInfo(d) {
   $("vsub").textContent = subBits.join("  •  ");
   $("vpills").innerHTML = d.extractor ? `<span class="pill">${d.extractor}</span>` : "";
 
+  // Trim block only in Clip mode.
+  videoDuration = d.duration || 0;
+  if (mode === "clip") {
+    $("trimBlock").classList.remove("hidden");
+    $("clipStart").value = "0:00";
+    $("clipEnd").value = videoDuration ? formatTime(videoDuration) : "";
+    $("trimDur").textContent = videoDuration ? `full length ${formatTime(videoDuration)}` : "";
+  } else {
+    $("trimBlock").classList.add("hidden");
+  }
+
   const vids = d.formats.filter(f => f.kind === "video" || f.kind === "video-only");
   const auds = d.formats.filter(f => f.kind === "audio");
-
   $("videoFormats").innerHTML = "";
   vids.forEach(f => $("videoFormats").appendChild(fmtCard(f)));
   $("videoSection").style.display = vids.length ? "block" : "none";
-
   $("audioFormats").innerHTML = "";
   auds.forEach(f => $("audioFormats").appendChild(fmtCard(f)));
   $("audioSection").style.display = auds.length ? "block" : "none";
@@ -232,28 +400,41 @@ function fmtCard(f) {
   const size = f.filesize_h ? f.filesize_h : "size unknown";
   const badge = f.kind === "video-only" ? `<div class="badge">+ best audio</div>`
               : f.kind === "audio" ? `<div class="badge">→ mp3</div>` : "";
-  el.innerHTML = `<div class="lbl">${f.label}</div>
-                  <div class="det">${f.ext} • ${size}</div>${badge}`;
+  el.innerHTML = `<div class="lbl">${f.label}</div><div class="det">${f.ext} • ${size}</div>${badge}`;
   el.onclick = () => startDownload(f);
   return el;
 }
 
-let pollTimer = null;
+/* ---------- single / clip download ---------- */
 async function startDownload(f) {
   clearError();
-  $("infoCard").classList.add("hidden");
-  $("dlCard").classList.remove("hidden");
-  $("revealBtn").classList.add("hidden");
-  $("newBtn").classList.add("hidden");
-  $("barFill").style.width = "0%";
-  $("dlTitle").textContent = `Downloading — ${f.label} (${f.ext})`;
-  $("dlStatus").innerHTML = `<span class="spinner"></span>Starting…`;
+  const body = { url: currentUrl, format_id: f.format_id, kind: f.kind };
+
+  // Clip mode: validate + attach the time window.
+  if (mode === "clip") {
+    const start = parseTime($("clipStart").value);
+    const end = parseTime($("clipEnd").value);
+    if (start === null || end === null || isNaN(start) || isNaN(end)) {
+      showError("Enter valid start and end times (e.g. 1:30).");
+      return;
+    }
+    if (end <= start) { showError("End time must be after the start time."); return; }
+    if (videoDuration && end > videoDuration + 1) {
+      showError(`End time is past the video length (${formatTime(videoDuration)}).`);
+      return;
+    }
+    body.start = start;
+    body.end = end;
+  }
+
+  goToProgress();
+  const tag = (mode === "clip") ? ` · ${$("clipStart").value}–${$("clipEnd").value}` : "";
+  $("dlTitle").textContent = `Downloading — ${f.label} (${f.ext})${tag}`;
 
   try {
     const res = await fetch("/download", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: currentUrl, format_id: f.format_id, kind: f.kind }),
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
     });
     const data = await res.json();
     if (!res.ok) { showError(data.error || "Could not start download."); return; }
@@ -263,6 +444,43 @@ async function startDownload(f) {
   }
 }
 
+/* ---------- multiple download ---------- */
+async function startMultiDownload() {
+  clearError();
+  const urls = $("multiUrls").value.split("\n").map(s => s.trim()).filter(Boolean);
+  const folder = $("folderName").value.trim();
+  if (!urls.length) { showError("Paste at least one link (one per line)."); return; }
+  if (!folder) { showError("Give the folder a name."); return; }
+
+  goToProgress();
+  $("dlTitle").textContent = `Preparing ${urls.length} download${urls.length > 1 ? "s" : ""}…`;
+
+  try {
+    const res = await fetch("/download_multi", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ urls, folder }),
+    });
+    const data = await res.json();
+    if (!res.ok) { showError(data.error || "Could not start downloads."); return; }
+    pollProgress(data.job_id);
+  } catch (e) {
+    showError("Network error: " + e.message);
+  }
+}
+
+/* ---------- shared progress ---------- */
+function goToProgress() {
+  $("infoCard").classList.add("hidden");
+  $("multiPanel").classList.add("hidden");
+  $("dlCard").classList.remove("hidden");
+  $("revealBtn").classList.add("hidden");
+  $("newBtn").classList.add("hidden");
+  $("multiList").classList.add("hidden");
+  $("dlCount").classList.add("hidden");
+  $("barFill").style.width = "0%";
+  $("dlStatus").innerHTML = `<span class="spinner"></span>Starting…`;
+}
+
 function pollProgress(jobId) {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(async () => {
@@ -270,8 +488,9 @@ function pollProgress(jobId) {
       const res = await fetch(`/progress/${jobId}`);
       const j = await res.json();
       if (!res.ok) { clearInterval(pollTimer); showError(j.error || "Lost the job."); return; }
-
       $("barFill").style.width = (j.progress || 0) + "%";
+
+      if (j.multi) { renderMultiProgress(j, jobId); return; }
 
       if (j.status === "downloading") {
         const bits = [`${j.progress || 0}%`];
@@ -284,10 +503,7 @@ function pollProgress(jobId) {
         clearInterval(pollTimer);
         $("barFill").style.width = "100%";
         $("dlStatus").textContent = "✅ Saved to your Downloads folder.";
-        const btn = $("revealBtn");
-        btn.onclick = () => fetch(`/reveal/${jobId}`).catch(() => {});
-        btn.classList.remove("hidden");
-        $("newBtn").classList.remove("hidden");
+        wireReveal(jobId);
         $("dlTitle").textContent = j.title || "Finished";
       } else if (j.status === "error") {
         clearInterval(pollTimer);
@@ -302,8 +518,55 @@ function pollProgress(jobId) {
   }, 600);
 }
 
+function renderMultiProgress(j, jobId) {
+  $("dlCount").classList.remove("hidden");
+  if (j.status === "done") {
+    clearInterval(pollTimer);
+    $("barFill").style.width = "100%";
+    const ok = (j.completed || []).length, bad = (j.failed || []).length;
+    $("dlCount").textContent = `${ok}/${j.total} done`;
+    $("dlTitle").textContent = `Saved to "${j.folder}"`;
+    $("dlStatus").textContent = bad
+      ? `✅ ${ok} saved · ⚠ ${bad} failed — folder is in your Downloads.`
+      : `✅ All ${ok} videos saved to your Downloads folder.`;
+    renderMultiList(j);
+    wireReveal(jobId);
+  } else {
+    $("dlCount").textContent = `${j.index || 1} of ${j.total}`;
+    $("dlTitle").textContent = j.current_title || "Fetching next video…";
+    const bits = [`${j.progress || 0}%`];
+    if (j.speed) bits.push(j.speed);
+    if (j.eta != null) bits.push(`ETA ${j.eta}s`);
+    $("dlStatus").innerHTML = `<span class="spinner"></span>${bits.join("  •  ")}`;
+    if ((j.completed || []).length || (j.failed || []).length) renderMultiList(j);
+  }
+}
+
+function renderMultiList(j) {
+  const list = $("multiList");
+  const rows = [];
+  (j.completed || []).forEach(t => rows.push(`<div class="ok">✓ ${escapeHtml(t)}</div>`));
+  (j.failed || []).forEach(f => rows.push(`<div class="bad">✕ ${escapeHtml(f.url)}</div>`));
+  list.innerHTML = rows.join("");
+  list.classList.toggle("hidden", rows.length === 0);
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function wireReveal(jobId) {
+  const btn = $("revealBtn");
+  btn.onclick = () => fetch(`/reveal/${jobId}`).catch(() => {});
+  btn.classList.remove("hidden");
+  $("newBtn").classList.remove("hidden");
+}
+
+/* ---------- wiring ---------- */
+document.querySelectorAll(".tab").forEach(t => t.onclick = () => setMode(t.dataset.mode));
 $("fetchBtn").onclick = fetchInfo;
 $("url").addEventListener("keydown", (e) => { if (e.key === "Enter") fetchInfo(); });
+$("multiBtn").onclick = startMultiDownload;
 </script>
 </body>
 </html>
