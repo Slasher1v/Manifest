@@ -82,7 +82,7 @@ function Update-ManifestCodeInner {
         Expand-Archive -Path $zip -DestinationPath $tmp -Force
         $src = Join-Path $tmp "Manifest-$latest\$ManifestPlatform\.engine"
         if ((Test-Path $src) -and (Test-Path (Join-Path $src 'app.py'))) {
-            foreach ($f in @('app.py','requirements.txt','setup.ps1','install.ps1','launch.ps1')) {
+            foreach ($f in @('app.py','requirements.txt','setup.ps1','install.ps1','launch.ps1','mcp_server.py')) {
                 $s = Join-Path $src $f
                 if (Test-Path $s) { Copy-Item -Force $s (Join-Path $ManifestAppDir $f) }
             }

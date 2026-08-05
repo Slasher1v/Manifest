@@ -48,6 +48,7 @@ _manifest_pull_code() {
       cp -f "$src/app.py" ./app.py 2>/dev/null
       cp -f "$src/requirements.txt" ./requirements.txt 2>/dev/null
       cp -f "$src/setup.sh" ./setup.sh 2>/dev/null
+      [ -f "$src/mcp_server.py" ] && cp -f "$src/mcp_server.py" ./mcp_server.py 2>/dev/null
       [ -f "$src/VERSION" ] && cp -f "$src/VERSION" ./VERSION 2>/dev/null
       mkdir -p templates && cp -f "$src/templates/"* templates/ 2>/dev/null
       echo "$latest_sha" > .commit

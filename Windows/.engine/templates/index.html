@@ -270,6 +270,10 @@
         <div class="section-title">Audio only</div>
         <div id="audioFormats" class="formats"></div>
       </div>
+      <div id="transcriptSection" class="hidden">
+        <div class="section-title">Transcript</div>
+        <button id="transcriptBtn" class="btn">📄 Download transcript (.txt)</button>
+      </div>
     </div>
 
     <!-- DOWNLOAD progress (single, clip, multi) -->
@@ -391,6 +395,8 @@ function renderInfo(d) {
   auds.forEach(f => $("audioFormats").appendChild(fmtCard(f)));
   $("audioSection").style.display = auds.length ? "block" : "none";
 
+  $("transcriptSection").classList.toggle("hidden", !d.has_transcript);
+
   $("infoCard").classList.remove("hidden");
 }
 
@@ -438,6 +444,25 @@ async function startDownload(f) {
     });
     const data = await res.json();
     if (!res.ok) { showError(data.error || "Could not start download."); return; }
+    pollProgress(data.job_id);
+  } catch (e) {
+    showError("Network error: " + e.message);
+  }
+}
+
+/* ---------- transcript ---------- */
+async function startTranscript() {
+  clearError();
+  goToProgress();
+  $("dlTitle").textContent = "Fetching transcript…";
+  $("dlStatus").innerHTML = `<span class="spinner"></span>Reading captions…`;
+  try {
+    const res = await fetch("/download", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: currentUrl, kind: "transcript" }),
+    });
+    const data = await res.json();
+    if (!res.ok) { showError(data.error || "Could not fetch transcript."); return; }
     pollProgress(data.job_id);
   } catch (e) {
     showError("Network error: " + e.message);
@@ -567,6 +592,7 @@ document.querySelectorAll(".tab").forEach(t => t.onclick = () => setMode(t.datas
 $("fetchBtn").onclick = fetchInfo;
 $("url").addEventListener("keydown", (e) => { if (e.key === "Enter") fetchInfo(); });
 $("multiBtn").onclick = startMultiDownload;
+$("transcriptBtn").onclick = startTranscript;
 </script>
 </body>
 </html>

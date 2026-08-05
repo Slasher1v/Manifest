@@ -251,6 +251,7 @@ def extract_info(url):
         "webpage_url": info.get("webpage_url") or url,
         "extractor": info.get("extractor_key"),
         "formats": formats,
+        "has_transcript": _has_transcript(info),
     }
     if cookie_fallback:
         result["warning"] = (
@@ -337,6 +338,123 @@ def _ydl_download(opts, url):
             with YoutubeDL(retry) as ydl:
                 return ydl.extract_info(url, download=True)
         raise
+
+
+# --------------------------------------------------------------------------- #
+# Transcript / captions
+# --------------------------------------------------------------------------- #
+def _has_transcript(info):
+    return bool(info.get("subtitles")) or bool(info.get("automatic_captions"))
+
+
+def _pick_sub_lang(info, preferred=None):
+    """Choose a subtitle track. Prefers manual over auto-captions, and English
+    unless a language is requested. Returns (lang, is_auto) or (None, None)."""
+    manual = list((info.get("subtitles") or {}).keys())
+    auto = list((info.get("automatic_captions") or {}).keys())
+
+    def match(langs):
+        if not langs:
+            return None
+        if preferred:
+            for l in langs:
+                if l == preferred or l.split("-")[0] == preferred.split("-")[0]:
+                    return l
+            return None
+        for l in langs:  # default: prefer English
+            if l.startswith("en"):
+                return l
+        return langs[0]
+
+    l = match(manual)
+    if l:
+        return l, False
+    l = match(auto)
+    if l:
+        return l, True
+    return None, None
+
+
+def _subs_to_text(raw):
+    """Flatten an .srt/.vtt caption file into a plain-text transcript."""
+    out = []
+    for ln in raw.splitlines():
+        s = ln.strip()
+        if not s or s.isdigit() or "-->" in s:
+            continue
+        if s.upper().startswith("WEBVTT") or s.startswith(("Kind:", "Language:", "NOTE ")):
+            continue
+        s = re.sub(r"<[^>]+>", "", s)      # inline timing / style tags
+        s = re.sub(r"\{[^}]+\}", "", s)    # {\an8}-style tags
+        s = s.strip()
+        if s and (not out or out[-1] != s):  # drop consecutive duplicate lines
+            out.append(s)
+    return "\n".join(out).strip()
+
+
+def fetch_transcript(url, preferred_lang=None):
+    """Download just the captions for a URL and return them as plain text.
+    Returns (title, lang, is_auto, text). Raises with a friendly message if
+    the video has no transcript."""
+    with YoutubeDL(_base_ydl_opts()) as ydl:
+        info = ydl.extract_info(url, download=False)
+    if info.get("_type") == "playlist" and info.get("entries"):
+        info = info["entries"][0]
+
+    lang, is_auto = _pick_sub_lang(info, preferred_lang)
+    if not lang:
+        raise RuntimeError("This video has no transcript or captions available.")
+
+    token = uuid.uuid4().hex[:12]
+    opts = _base_ydl_opts()
+    opts.update(
+        {
+            "skip_download": True,          # captions only — never the media
+            "writesubtitles": True,
+            "writeautomaticsub": True,
+            "subtitleslangs": [lang],
+            "subtitlesformat": "srt/vtt/best",
+            "outtmpl": str(DOWNLOAD_DIR / f"{token}.%(ext)s"),
+            "postprocessors": [{"key": "FFmpegSubtitlesConvertor", "format": "srt"}],
+        }
+    )
+    _ydl_download(opts, url)
+
+    subs = sorted(DOWNLOAD_DIR.glob(f"{token}*"), key=lambda p: p.stat().st_mtime, reverse=True)
+    subs = [p for p in subs if p.suffix.lower() in (".srt", ".vtt")]
+    if not subs:
+        raise RuntimeError("Couldn't retrieve the captions for this video.")
+    text = _subs_to_text(subs[0].read_text(encoding="utf-8", errors="replace"))
+    for p in subs:  # clean up staging
+        p.unlink(missing_ok=True)
+    if not text:
+        raise RuntimeError("The captions came back empty.")
+    return (info.get("title") or "video"), lang, is_auto, text
+
+
+def _run_transcript(job_id, url, lang=None):
+    try:
+        title, used_lang, is_auto, text = fetch_transcript(url, lang)
+        safe = _sanitize_name(title)
+        SAVE_DIR.mkdir(parents=True, exist_ok=True)
+        dest = _unique_path(SAVE_DIR, f"{safe} (transcript).txt")
+        dest.write_text(text, encoding="utf-8")
+        with JOBS_LOCK:
+            JOBS[job_id].update(
+                {
+                    "status": "done",
+                    "progress": 100,
+                    "filepath": str(dest),
+                    "filename": dest.name,
+                    "title": title,
+                    "saved_dir": str(SAVE_DIR),
+                    "transcript_lang": used_lang,
+                    "transcript_auto": is_auto,
+                }
+            )
+    except Exception as e:  # noqa: BLE001
+        with JOBS_LOCK:
+            JOBS[job_id].update({"status": "error", "error": _clean(str(e))})
 
 
 def _run_download(job_id, url, format_selector, audio_only, clip=None):
@@ -508,6 +626,25 @@ def background():
     return send_file(BASE_DIR / "templates" / "bg.jpg")
 
 
+@app.route("/api/transcript", methods=["GET", "POST"])
+def api_transcript():
+    """Synchronous transcript fetch — returns the text inline. Used by the
+    Manifest MCP server so Claude can read a video's transcript directly."""
+    body = request.json if request.is_json else {}
+    url = (request.values.get("url") or body.get("url") or "").strip()
+    lang = request.values.get("lang") or body.get("lang")
+    if not url:
+        return jsonify({"error": "Missing url."}), 400
+    try:
+        title, used_lang, is_auto, text = fetch_transcript(url, lang)
+        return jsonify({"title": title, "lang": used_lang, "auto": is_auto,
+                        "chars": len(text), "text": text})
+    except DownloadError as e:
+        return jsonify({"error": _friendly_error(str(e))}), 400
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": _clean(str(e))}), 400
+
+
 @app.route("/info", methods=["POST"])
 def info():
     url = (request.json or {}).get("url", "").strip()
@@ -528,6 +665,19 @@ def download():
     url = (body.get("url") or "").strip()
     format_id = (body.get("format_id") or "").strip()
     kind = body.get("kind", "video")
+
+    # Transcript-only: no format needed, runs its own job.
+    if kind == "transcript":
+        if not url:
+            return jsonify({"error": "Missing url."}), 400
+        job_id = uuid.uuid4().hex[:12]
+        with JOBS_LOCK:
+            JOBS[job_id] = {"status": "queued", "progress": 0, "error": None, "filepath": None}
+        threading.Thread(
+            target=_run_transcript, args=(job_id, url, body.get("lang")), daemon=True
+        ).start()
+        return jsonify({"job_id": job_id})
+
     if not url or not format_id:
         return jsonify({"error": "Missing url or format."}), 400
 
