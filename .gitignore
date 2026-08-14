@@ -15,3 +15,6 @@ Thumbs.db
 
 # built .app output
 dev/mac-app/build/
+
+# yt-dlp update throttle stamp (runtime state, per-install)
+.ytdlp_check

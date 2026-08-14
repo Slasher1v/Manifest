@@ -6,6 +6,7 @@ supported social-media link, then downloads the chosen one locally (merging
 with ffmpeg). Runs entirely on your machine — no cloud, no queue, no lag.
 """
 
+import json
 import os
 import re
 import shutil
@@ -23,7 +24,7 @@ from flask import (
     send_file,
 )
 from yt_dlp import YoutubeDL
-from yt_dlp.utils import DownloadError
+from yt_dlp.utils import DownloadError, download_range_func
 
 BASE_DIR = Path(__file__).resolve().parent
 DOWNLOAD_DIR = BASE_DIR / "downloads"  # internal staging area (yt-dlp works here)
@@ -79,7 +80,33 @@ _deno = (
 )
 DENO_PATH = os.environ.get("MANIFEST_DENO", _deno) or None
 
+PORT = int(os.environ.get("MANIFEST_PORT", "8000"))
+
 app = Flask(__name__)
+
+
+# --------------------------------------------------------------------------- #
+# Claude connector — register Manifest as a LOCAL MCP server in Claude Desktop's
+# config so it shows up under Settings → Connectors. Claude launches the MCP
+# server (mcp_server.py) on demand over stdio, using this same venv Python, and
+# it talks back to this app — reusing its cookies / token server / Deno. The UI
+# "Connect to Claude" button drives the routes below (no URL, no https needed).
+# --------------------------------------------------------------------------- #
+def _claude_config_path():
+    override = os.environ.get("MANIFEST_CLAUDE_CONFIG", "").strip()
+    if override:
+        return Path(override).expanduser()
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
+    if os.name == "nt":
+        return Path(os.environ.get("APPDATA", "")) / "Claude" / "claude_desktop_config.json"
+    return Path.home() / ".config" / "Claude" / "claude_desktop_config.json"
+
+
+def _mcp_command():
+    # The interpreter currently running Manifest IS the venv Python (has fastmcp),
+    # so Claude can launch the MCP server with it directly — paths auto-detected.
+    return sys.executable, [str(BASE_DIR / "mcp_server.py")]
 
 # In-memory registry of running/finished download jobs.
 # job_id -> {status, progress, speed, eta, title, filepath, error}
@@ -251,6 +278,7 @@ def extract_info(url):
         "webpage_url": info.get("webpage_url") or url,
         "extractor": info.get("extractor_key"),
         "formats": formats,
+        "has_transcript": _has_transcript(info),
     }
     if cookie_fallback:
         result["warning"] = (
@@ -299,7 +327,164 @@ def _unique_path(directory, filename):
     return candidate
 
 
-def _run_download(job_id, url, format_selector, audio_only):
+def _unique_dir(directory, name):
+    """Return a non-clobbering folder path in `directory` (adds ' (2)' …)."""
+    candidate = directory / name
+    n = 2
+    while candidate.exists():
+        candidate = directory / f"{name} ({n})"
+        n += 1
+    return candidate
+
+
+def _sanitize_name(name, fallback="video", limit=150):
+    """Strip characters illegal in filenames on macOS/Windows; cap length."""
+    safe = re.sub(r'[\\/:*?"<>|]+', "_", name or "").strip()
+    return safe[:limit] or fallback
+
+
+def _clip_tag(start, end):
+    """Filename-safe label for a trimmed section, e.g. '1m30s-2m05s'."""
+    def fmt(t):
+        t = int(round(t))
+        return f"{t // 60}m{t % 60:02d}s"
+    return f"{fmt(start)}-{fmt(end)}"
+
+
+def _ydl_download(opts, url):
+    """Download one URL, retrying once without cookies if the browser cookie
+    store can't be read (Windows Chrome 127+). Returns the info dict."""
+    try:
+        with YoutubeDL(opts) as ydl:
+            return ydl.extract_info(url, download=True)
+    except DownloadError as e:
+        if _looks_like_cookie_failure(str(e)) and (
+            "cookiesfrombrowser" in opts or "cookiefile" in opts
+        ):
+            retry = {k: v for k, v in opts.items() if k not in ("cookiesfrombrowser", "cookiefile")}
+            with YoutubeDL(retry) as ydl:
+                return ydl.extract_info(url, download=True)
+        raise
+
+
+# --------------------------------------------------------------------------- #
+# Transcript / captions
+# --------------------------------------------------------------------------- #
+def _has_transcript(info):
+    return bool(info.get("subtitles")) or bool(info.get("automatic_captions"))
+
+
+def _pick_sub_lang(info, preferred=None):
+    """Choose a subtitle track. Prefers manual over auto-captions, and English
+    unless a language is requested. Returns (lang, is_auto) or (None, None)."""
+    manual = list((info.get("subtitles") or {}).keys())
+    auto = list((info.get("automatic_captions") or {}).keys())
+
+    def match(langs):
+        if not langs:
+            return None
+        if preferred:
+            for l in langs:
+                if l == preferred or l.split("-")[0] == preferred.split("-")[0]:
+                    return l
+            return None
+        for l in langs:  # default: prefer English
+            if l.startswith("en"):
+                return l
+        return langs[0]
+
+    l = match(manual)
+    if l:
+        return l, False
+    l = match(auto)
+    if l:
+        return l, True
+    return None, None
+
+
+def _subs_to_text(raw):
+    """Flatten an .srt/.vtt caption file into a plain-text transcript."""
+    out = []
+    for ln in raw.splitlines():
+        s = ln.strip()
+        if not s or s.isdigit() or "-->" in s:
+            continue
+        if s.upper().startswith("WEBVTT") or s.startswith(("Kind:", "Language:", "NOTE ")):
+            continue
+        s = re.sub(r"<[^>]+>", "", s)      # inline timing / style tags
+        s = re.sub(r"\{[^}]+\}", "", s)    # {\an8}-style tags
+        s = s.strip()
+        if s and (not out or out[-1] != s):  # drop consecutive duplicate lines
+            out.append(s)
+    return "\n".join(out).strip()
+
+
+def fetch_transcript(url, preferred_lang=None):
+    """Download just the captions for a URL and return them as plain text.
+    Returns (title, lang, is_auto, text). Raises with a friendly message if
+    the video has no transcript."""
+    with YoutubeDL(_base_ydl_opts()) as ydl:
+        info = ydl.extract_info(url, download=False)
+    if info.get("_type") == "playlist" and info.get("entries"):
+        info = info["entries"][0]
+
+    lang, is_auto = _pick_sub_lang(info, preferred_lang)
+    if not lang:
+        raise RuntimeError("This video has no transcript or captions available.")
+
+    token = uuid.uuid4().hex[:12]
+    opts = _base_ydl_opts()
+    opts.update(
+        {
+            "skip_download": True,          # captions only — never the media
+            "writesubtitles": True,
+            "writeautomaticsub": True,
+            "subtitleslangs": [lang],
+            "subtitlesformat": "srt/vtt/best",
+            "outtmpl": str(DOWNLOAD_DIR / f"{token}.%(ext)s"),
+            "postprocessors": [{"key": "FFmpegSubtitlesConvertor", "format": "srt"}],
+        }
+    )
+    _ydl_download(opts, url)
+
+    subs = sorted(DOWNLOAD_DIR.glob(f"{token}*"), key=lambda p: p.stat().st_mtime, reverse=True)
+    subs = [p for p in subs if p.suffix.lower() in (".srt", ".vtt")]
+    if not subs:
+        raise RuntimeError("Couldn't retrieve the captions for this video.")
+    text = _subs_to_text(subs[0].read_text(encoding="utf-8", errors="replace"))
+    for p in subs:  # clean up staging
+        p.unlink(missing_ok=True)
+    if not text:
+        raise RuntimeError("The captions came back empty.")
+    return (info.get("title") or "video"), lang, is_auto, text
+
+
+def _run_transcript(job_id, url, lang=None):
+    try:
+        title, used_lang, is_auto, text = fetch_transcript(url, lang)
+        safe = _sanitize_name(title)
+        SAVE_DIR.mkdir(parents=True, exist_ok=True)
+        dest = _unique_path(SAVE_DIR, f"{safe} (transcript).txt")
+        dest.write_text(text, encoding="utf-8")
+        with JOBS_LOCK:
+            JOBS[job_id].update(
+                {
+                    "status": "done",
+                    "progress": 100,
+                    "filepath": str(dest),
+                    "filename": dest.name,
+                    "title": title,
+                    "saved_dir": str(SAVE_DIR),
+                    "transcript_lang": used_lang,
+                    "transcript_auto": is_auto,
+                }
+            )
+    except Exception as e:  # noqa: BLE001
+        with JOBS_LOCK:
+            JOBS[job_id].update({"status": "error", "error": _clean(str(e))})
+
+
+def _run_download(job_id, url, format_selector, audio_only, clip=None):
     outtmpl = str(DOWNLOAD_DIR / f"{job_id}.%(ext)s")
     opts = _base_ydl_opts()
     opts.update(
@@ -310,6 +495,14 @@ def _run_download(job_id, url, format_selector, audio_only):
             "merge_output_format": "mp4",
         }
     )
+    if clip:
+        # Download only the requested time window. force_keyframes_at_cuts makes
+        # the cut frame-accurate (re-encodes the boundary) instead of snapping to
+        # the nearest keyframe. For range-capable sites (YouTube etc.) yt-dlp
+        # fetches only the bytes for that window, so it's fast and small.
+        start, end = clip
+        opts["download_ranges"] = download_range_func(None, [(start, end)])
+        opts["force_keyframes_at_cuts"] = True
     if audio_only:
         # Extract/convert the audio stream to mp3.
         opts["postprocessors"] = [
@@ -322,20 +515,7 @@ def _run_download(job_id, url, format_selector, audio_only):
         opts.pop("merge_output_format", None)
 
     try:
-        try:
-            with YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-        except DownloadError as e:
-            # Same cookie fallback as /info: if the browser cookie store can't
-            # be read, retry once without cookies so non-cookied downloads work.
-            if _looks_like_cookie_failure(str(e)) and (
-                "cookiesfrombrowser" in opts or "cookiefile" in opts
-            ):
-                retry = {k: v for k, v in opts.items() if k not in ("cookiesfrombrowser", "cookiefile")}
-                with YoutubeDL(retry) as ydl:
-                    info = ydl.extract_info(url, download=True)
-            else:
-                raise
+        info = _ydl_download(opts, url)
         if info.get("_type") == "playlist" and info.get("entries"):
             info = info["entries"][0]
 
@@ -351,7 +531,9 @@ def _run_download(job_id, url, format_selector, audio_only):
         filepath = produced[0]
         # Build a friendly filename from the title (cap length for the filesystem).
         title = info.get("title") or "video"
-        safe = re.sub(r'[\\/:*?"<>|]+', "_", title).strip()[:150] or "video"
+        safe = _sanitize_name(title)
+        if clip:
+            safe = f"{safe} [{_clip_tag(*clip)}]"
         nice_name = f"{safe}{filepath.suffix}"
 
         # Move the finished file out of staging into the user's Downloads folder.
@@ -382,12 +564,173 @@ def _run_download(job_id, url, format_selector, audio_only):
             JOBS[job_id].update({"status": "error", "error": _clean(str(e))})
 
 
+def _multi_hook(job_id):
+    """Progress hook for batch downloads — tracks the CURRENT item's progress."""
+    def hook(d):
+        with JOBS_LOCK:
+            job = JOBS.get(job_id)
+            if not job:
+                return
+            status = d.get("status")
+            if status == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate")
+                downloaded = d.get("downloaded_bytes", 0)
+                job["progress"] = round(downloaded / total * 100, 1) if total else 0
+                job["speed"] = _human_size(d.get("speed")) and (_human_size(d.get("speed")) + "/s")
+                job["eta"] = d.get("eta")
+                info = d.get("info_dict") or {}
+                if info.get("title"):
+                    job["current_title"] = info["title"]
+            elif status == "finished":
+                job["progress"] = 100
+    return hook
+
+
+def _run_multi_download(job_id, urls, folder_name):
+    """Download several URLs (best quality) into one user-named folder."""
+    safe_folder = _sanitize_name(folder_name, fallback="Manifest Batch", limit=100)
+    try:
+        SAVE_DIR.mkdir(parents=True, exist_ok=True)
+        target = _unique_dir(SAVE_DIR, safe_folder)
+        target.mkdir(parents=True, exist_ok=True)
+    except Exception as e:  # noqa: BLE001
+        with JOBS_LOCK:
+            JOBS[job_id].update({"status": "error", "error": _clean(str(e))})
+        return
+
+    completed, failed = [], []
+    for i, url in enumerate(urls, 1):
+        with JOBS_LOCK:
+            JOBS[job_id].update(
+                {"status": "downloading", "index": i, "progress": 0,
+                 "current_title": None, "speed": None, "eta": None}
+            )
+        opts = _base_ydl_opts()
+        opts.update(
+            {
+                "outtmpl": str(target / "%(title).150B.%(ext)s"),
+                "format": "bv*+ba/b",  # best video+audio, fall back to best single
+                "merge_output_format": "mp4",
+                "progress_hooks": [_multi_hook(job_id)],
+            }
+        )
+        try:
+            info = _ydl_download(opts, url)
+            if info.get("_type") == "playlist" and info.get("entries"):
+                info = info["entries"][0]
+            completed.append(info.get("title") or url)
+        except Exception as e:  # noqa: BLE001 — one bad link shouldn't kill the batch
+            failed.append({"url": url, "error": _clean(str(e))})
+        with JOBS_LOCK:
+            JOBS[job_id].update({"completed": list(completed), "failed": list(failed)})
+
+    with JOBS_LOCK:
+        JOBS[job_id].update(
+            {
+                "status": "done",
+                "progress": 100,
+                "filepath": str(target),
+                "filename": target.name,
+                "saved_dir": str(target),
+                "folder": target.name,
+                "completed": completed,
+                "failed": failed,
+            }
+        )
+
+
 # --------------------------------------------------------------------------- #
 # Routes
 # --------------------------------------------------------------------------- #
 @app.route("/")
 def index():
     return render_template("index.html")
+
+
+@app.route("/mcp/status")
+def mcp_status():
+    """Is Manifest currently registered in Claude Desktop's config?"""
+    cfg = _claude_config_path()
+    connected = False
+    if cfg.exists():
+        try:
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            connected = "manifest" in ((data or {}).get("mcpServers") or {})
+        except Exception:  # noqa: BLE001
+            connected = False
+    return jsonify({"connected": connected, "claude_installed": cfg.parent.exists()})
+
+
+@app.route("/mcp/connect", methods=["POST"])
+def mcp_connect():
+    """Add Manifest to Claude Desktop's local MCP servers (one-click setup)."""
+    cfg = _claude_config_path()
+    if not cfg.parent.exists():
+        return jsonify({"error": "Claude Desktop wasn't found on this computer."}), 400
+    data = {}
+    if cfg.exists():
+        try:
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 — malformed/empty; we'll start fresh but keep a backup
+            data = {}
+        try:
+            cfg.with_name(cfg.name + ".manifest-bak").write_text(
+                cfg.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    if not isinstance(data, dict):
+        data = {}
+    cmd, args = _mcp_command()
+    data.setdefault("mcpServers", {})
+    data["mcpServers"]["manifest"] = {"command": cmd, "args": args}
+    try:
+        cfg.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": _clean(str(e))}), 500
+    return jsonify({"ok": True})
+
+
+@app.route("/mcp/disconnect", methods=["POST"])
+def mcp_disconnect():
+    """Remove Manifest from Claude Desktop's config."""
+    cfg = _claude_config_path()
+    if cfg.exists():
+        try:
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and "mcpServers" in data:
+                data["mcpServers"].pop("manifest", None)
+                if not data["mcpServers"]:
+                    del data["mcpServers"]
+                cfg.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+    return jsonify({"ok": True})
+
+
+@app.route("/bg.jpg")
+def background():
+    """Serve the app background (lives in templates/ so it rides the updater)."""
+    return send_file(BASE_DIR / "templates" / "bg.jpg")
+
+
+@app.route("/api/transcript", methods=["GET", "POST"])
+def api_transcript():
+    """Synchronous transcript fetch — returns the text inline. Used by the
+    Manifest MCP server so Claude can read a video's transcript directly."""
+    body = request.json if request.is_json else {}
+    url = (request.values.get("url") or body.get("url") or "").strip()
+    lang = request.values.get("lang") or body.get("lang")
+    if not url:
+        return jsonify({"error": "Missing url."}), 400
+    try:
+        title, used_lang, is_auto, text = fetch_transcript(url, lang)
+        return jsonify({"title": title, "lang": used_lang, "auto": is_auto,
+                        "chars": len(text), "text": text})
+    except DownloadError as e:
+        return jsonify({"error": _friendly_error(str(e))}), 400
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"error": _clean(str(e))}), 400
 
 
 @app.route("/info", methods=["POST"])
@@ -410,6 +753,19 @@ def download():
     url = (body.get("url") or "").strip()
     format_id = (body.get("format_id") or "").strip()
     kind = body.get("kind", "video")
+
+    # Transcript-only: no format needed, runs its own job.
+    if kind == "transcript":
+        if not url:
+            return jsonify({"error": "Missing url."}), 400
+        job_id = uuid.uuid4().hex[:12]
+        with JOBS_LOCK:
+            JOBS[job_id] = {"status": "queued", "progress": 0, "error": None, "filepath": None}
+        threading.Thread(
+            target=_run_transcript, args=(job_id, url, body.get("lang")), daemon=True
+        ).start()
+        return jsonify({"job_id": job_id})
+
     if not url or not format_id:
         return jsonify({"error": "Missing url or format."}), 400
 
@@ -422,6 +778,18 @@ def download():
     else:
         # Progressive stream already has audio.
         selector = format_id
+
+    # Optional trim: download only the section between start & end (seconds).
+    clip = None
+    try:
+        start = body.get("start")
+        end = body.get("end")
+        if start is not None and end is not None:
+            start, end = float(start), float(end)
+            if end > start >= 0:
+                clip = (start, end)
+    except (TypeError, ValueError):
+        clip = None
 
     job_id = uuid.uuid4().hex[:12]
     with JOBS_LOCK:
@@ -436,7 +804,47 @@ def download():
 
     t = threading.Thread(
         target=_run_download,
-        args=(job_id, url, selector, audio_only),
+        args=(job_id, url, selector, audio_only, clip),
+        daemon=True,
+    )
+    t.start()
+    return jsonify({"job_id": job_id})
+
+
+@app.route("/download_multi", methods=["POST"])
+def download_multi():
+    body = request.json or {}
+    raw = body.get("urls")
+    if isinstance(raw, str):
+        raw = raw.splitlines()
+    urls = [u.strip() for u in (raw or []) if u and u.strip()]
+    folder = (body.get("folder") or "").strip()
+    if not urls:
+        return jsonify({"error": "Paste at least one link."}), 400
+    if not folder:
+        return jsonify({"error": "Please name the folder for these videos."}), 400
+
+    job_id = uuid.uuid4().hex[:12]
+    with JOBS_LOCK:
+        JOBS[job_id] = {
+            "status": "queued",
+            "multi": True,
+            "total": len(urls),
+            "index": 0,
+            "progress": 0,
+            "speed": None,
+            "eta": None,
+            "current_title": None,
+            "completed": [],
+            "failed": [],
+            "folder": folder,
+            "error": None,
+            "filepath": None,
+        }
+
+    t = threading.Thread(
+        target=_run_multi_download,
+        args=(job_id, urls, folder),
         daemon=True,
     )
     t.start()
@@ -476,20 +884,24 @@ def reveal(job_id):
     if not p or not os.path.exists(p):
         return jsonify({"error": "File not found."}), 404
     try:
+        is_dir = os.path.isdir(p)
         if sys.platform == "darwin":
-            subprocess.run(["open", "-R", p], check=False)
+            # Open the folder itself (multi), or reveal the file in its folder.
+            subprocess.run(["open", p] if is_dir else ["open", "-R", p], check=False)
         elif os.name == "nt":
-            subprocess.run(["explorer", "/select,", os.path.normpath(p)], check=False)
+            if is_dir:
+                subprocess.run(["explorer", os.path.normpath(p)], check=False)
+            else:
+                subprocess.run(["explorer", "/select,", os.path.normpath(p)], check=False)
         else:
-            subprocess.run(["xdg-open", os.path.dirname(p)], check=False)
+            subprocess.run(["xdg-open", p if is_dir else os.path.dirname(p)], check=False)
         return jsonify({"ok": True})
     except Exception as e:  # noqa: BLE001
         return jsonify({"error": str(e)}), 500
 
 
 if __name__ == "__main__":
-    # Port is configurable so the sandbox build can run alongside the release
+    # PORT is configurable so the sandbox build can run alongside the release
     # build (e.g. release on 8000, sandbox on 8001).
-    port = int(os.environ.get("MANIFEST_PORT", "8000"))
-    print(f"\n  Manifest running →  http://127.0.0.1:{port}\n")
-    app.run(host="127.0.0.1", port=port, debug=False, threaded=True)
+    print(f"\n  Manifest running →  http://127.0.0.1:{PORT}\n")
+    app.run(host="127.0.0.1", port=PORT, debug=False, threaded=True)
