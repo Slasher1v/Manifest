@@ -108,6 +108,20 @@ def _mcp_command():
     # so Claude can launch the MCP server with it directly — paths auto-detected.
     return sys.executable, [str(BASE_DIR / "mcp_server.py")]
 
+
+@app.after_request
+def _extension_cors(resp):
+    """Allow the Manifest browser extension to call this local API. Only browser
+    extension origins are permitted (not ordinary web pages), so a random site
+    you visit can't drive your downloader."""
+    origin = request.headers.get("Origin", "")
+    if origin.startswith("chrome-extension://") or origin.startswith("moz-extension://"):
+        resp.headers["Access-Control-Allow-Origin"] = origin
+        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    return resp
+
+
 # In-memory registry of running/finished download jobs.
 # job_id -> {status, progress, speed, eta, title, filepath, error}
 JOBS = {}

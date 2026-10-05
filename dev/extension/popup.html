@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <span class="logo">⬇ Manifest</span>
+      <span id="dot" class="dot" title="Manifest status"></span>
+    </header>
+
+    <!-- Manifest not running -->
+    <div id="offline" class="panel hidden">
+      <div class="big">Manifest isn't running</div>
+      <p class="muted">Open the <b>Manifest</b> app (it can stay minimized), then click
+        <b>Retry</b>. The app does the downloading on your computer.</p>
+      <button id="retryBtn" class="btn btn-primary block">Retry</button>
+    </div>
+
+    <!-- Loading / no video -->
+    <div id="loading" class="panel">
+      <div class="spinner"></div><span>Reading this page…</span>
+    </div>
+    <div id="novideo" class="panel hidden">
+      <div class="big">No video found here</div>
+      <p class="muted">Open a video page (YouTube, TikTok, Instagram, X, Reddit…) and click the
+        Manifest button again.</p>
+    </div>
+
+    <!-- Video + formats -->
+    <div id="info" class="panel hidden">
+      <div class="meta">
+        <img id="thumb" alt="" />
+        <div class="metatext">
+          <div id="title" class="title"></div>
+          <div id="sub" class="muted"></div>
+        </div>
+      </div>
+      <div class="quick">
+        <button id="bestBtn" class="btn btn-primary">⬇ Best quality</button>
+        <button id="audioBtn" class="btn">🎵 Audio (mp3)</button>
+        <button id="transcriptBtn" class="btn hidden">📄 Transcript</button>
+      </div>
+      <div class="section-title">Choose a quality</div>
+      <div id="formats" class="formats"></div>
+    </div>
+
+    <!-- Progress / done -->
+    <div id="progress" class="panel hidden">
+      <div id="pTitle" class="title"></div>
+      <div class="bar"><span id="pFill"></span></div>
+      <div id="pStatus" class="muted"></div>
+      <button id="openBtn" class="btn btn-success block hidden">📂 Open Folder</button>
+      <button id="againBtn" class="btn block hidden">⬅ Download another</button>
+    </div>
+
+    <div id="error" class="err hidden"></div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
