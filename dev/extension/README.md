@@ -19,6 +19,24 @@ links and videos.
 
 That's it. Open a video page, click the Manifest icon, and download.
 
+## Download a whole course
+
+On a course platform (e.g. Whop), open any lesson and click the Manifest button →
+**📚 Download the whole course…**. A Course Download page opens:
+
+1. It scans the course's lesson list (opening collapsed modules as it goes) and
+   shows you every module and lesson — check it matches before starting.
+2. Pick a quality cap (1080p / 720p / 480p / best) and the folder name.
+3. **Download all lessons**: each lesson is opened in a background tab just long
+   enough to catch its video stream, then Manifest saves it to
+   `Downloads/<Course>/<NN - Module>/<NN - Lesson>.mp4`. One lesson at a time.
+
+Keep that tab, Chrome and Manifest open while it runs. It's **resumable** — stop
+it, close it, lose Wi‑Fi: start again and lessons already saved are skipped.
+Text/file lessons are marked "no video"; DRM‑protected lessons are marked 🔒 and
+skipped (Manifest won't decrypt protected video). If the lesson list looks wrong,
+use **Copy scan details** and send it over.
+
 ## How it works
 
 The extension is a thin client to Manifest's local API on

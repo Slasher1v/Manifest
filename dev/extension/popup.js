@@ -39,9 +39,6 @@ function capturedStream(tabId) {
     chrome.runtime.sendMessage({ type: "stream", tabId }, (resp) => resolve((resp && resp.url) || null));
   });
 }
-function cleanTitle(t) {
-  return (t || "").replace(/\s*[|\-–—]\s*Whop\s*$/i, "").trim() || null;
-}
 function noVideo(msg) {
   show("novideo");
   if (msg) $("novideo").querySelector("p").textContent = msg;
@@ -75,6 +72,7 @@ async function init() {
   $("dot").className = "dot ok";
 
   if (!/^https?:/i.test(TAB_URL)) { noVideo(); return; }
+  $("courseBtn").classList.remove("hidden");
 
   // 1) The page itself (YouTube, TikTok, …).
   let { res, data } = await api("/info", { url: TAB_URL });
@@ -192,5 +190,10 @@ $("transcriptBtn").onclick = () => startTranscript();
 $("openBtn").onclick = () => { if (currentJob) fetch(BASE + `/reveal/${currentJob}`).catch(() => {}); };
 $("againBtn").onclick = () => show("info");
 $("retryBtn").onclick = () => init();
+$("courseBtn").onclick = async () => {
+  const tab = await getActiveTab();
+  chrome.tabs.create({ url: chrome.runtime.getURL(`course.html?tab=${tab.id}&win=${tab.windowId}`) });
+  window.close();
+};
 
 init();

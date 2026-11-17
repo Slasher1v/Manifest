@@ -91,3 +91,6 @@ header { display: flex; align-items: center; justify-content: space-between; mar
 .err { color: var(--red); font-size: 12.5px; margin-top: 12px; white-space: pre-wrap;
   background: rgba(255,111,111,0.08); border: 1px solid rgba(255,111,111,0.28);
   padding: 9px 11px; border-radius: 10px; }
+
+.course { margin-top: 12px; background: transparent; border-style: dashed; color: var(--muted); }
+.course:hover { color: var(--text); border-color: rgba(120,210,255,0.5); }

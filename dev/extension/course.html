@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Manifest — Course download</title>
+<link rel="stylesheet" href="course.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <span class="logo">⬇ Manifest</span>
+      <span class="sub">Course download</span>
+    </header>
+
+    <div id="offline" class="card hidden">
+      <div class="big">Manifest isn't running</div>
+      <p class="muted">Open the Manifest app (it can stay minimized), then reload this page.</p>
+    </div>
+
+    <div id="fatal" class="card hidden">
+      <div id="fatalMsg" class="big"></div>
+      <p class="muted">Make sure the course tab is open on one of its lessons, with the lesson list visible.
+        If it still can't find the lessons, copy the scan details and send them to me.</p>
+      <button id="copyScan" class="btn">Copy scan details</button>
+    </div>
+
+    <div id="scanning" class="card"><span class="spinner"></span><span id="scanMsg">Scanning the course outline…</span></div>
+
+    <div id="setup" class="card hidden">
+      <label class="lbl" for="course">Course folder name</label>
+      <input id="course" type="text" />
+      <div class="row">
+        <div>
+          <label class="lbl" for="quality">Quality</label>
+          <select id="quality">
+            <option value="best">Best available</option>
+            <option value="1080" selected>1080p max</option>
+            <option value="720">720p max (smaller files)</option>
+            <option value="480">480p max (smallest)</option>
+          </select>
+        </div>
+        <div id="counts" class="counts"></div>
+      </div>
+      <p class="muted">Check the lesson list below matches the course before starting. Keep this tab, Chrome and
+        Manifest open while it runs. If it stops for any reason, just start again — lessons already saved are skipped.</p>
+      <div class="actions">
+        <button id="startBtn" class="btn btn-primary">⬇ Download all lessons</button>
+        <button id="stopBtn" class="btn hidden">Stop after this lesson</button>
+        <button id="retryBtn" class="btn hidden">↻ Retry failed</button>
+        <button id="openBtn" class="btn btn-success hidden">📂 Open course folder</button>
+        <button id="copyScan2" class="btn btn-ghost">Copy scan details</button>
+      </div>
+    </div>
+
+    <div id="progress" class="card hidden">
+      <div class="prow"><span id="pText"></span><span id="pCount" class="muted"></span></div>
+      <div class="bar"><span id="pFill"></span></div>
+      <div id="curText" class="muted"></div>
+      <div class="bar thin"><span id="cFill"></span></div>
+      <div id="summary" class="summary hidden"></div>
+    </div>
+
+    <div id="outline"></div>
+  </div>
+  <script src="common.js"></script>
+  <script src="course.js"></script>
+</body>
+</html>

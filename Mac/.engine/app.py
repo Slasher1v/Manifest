@@ -597,6 +597,66 @@ def _run_download(job_id, url, format_selector, audio_only, clip=None, referer=N
             JOBS[job_id].update({"status": "error", "error": _clean(str(e))})
 
 
+# --------------------------------------------------------------------------- #
+# Course download — the browser extension walks a course lesson by lesson and
+# sends each lesson's stream here. Files land in a stable structure so a re-run
+# skips what's already saved (resumable):
+#   Downloads/<Course>/<NN - Module>/<NN - Lesson>.mp4
+# --------------------------------------------------------------------------- #
+def _course_dest(b):
+    course = _sanitize_name(b.get("course"), fallback="Course", limit=100)
+    folder = SAVE_DIR / course
+    module = (b.get("module") or "").strip()
+    if module:
+        mi = int(b.get("module_index") or 0)
+        folder = folder / f"{mi:02d} - {_sanitize_name(module, fallback='Module', limit=100)}"
+    li = int(b.get("lesson_index") or 0)
+    title = _sanitize_name(b.get("title"), fallback=f"Lesson {li}", limit=120)
+    return folder / f"{li:02d} - {title}.mp4"
+
+
+def _quality_selector(quality):
+    """'best' → best available; '720' / '720p' → best at or below that height."""
+    digits = "".join(c for c in str(quality or "") if c.isdigit())
+    if not digits:
+        return "bv*+ba/b"
+    h = int(digits)
+    return f"bv*[height<={h}]+ba/b[height<={h}]/bv*+ba/b"
+
+
+def _run_course_item(job_id, url, referer, selector, dest):
+    opts = _base_ydl_opts(referer)
+    opts.update(
+        {
+            "outtmpl": str(DOWNLOAD_DIR / f"{job_id}.%(ext)s"),
+            "format": selector,
+            "progress_hooks": [_progress_hook(job_id)],
+            "merge_output_format": "mp4",
+        }
+    )
+    try:
+        _ydl_download(opts, url)
+        produced = sorted(
+            DOWNLOAD_DIR.glob(f"{job_id}.*"), key=lambda p: p.stat().st_mtime, reverse=True
+        )
+        if not produced:
+            raise RuntimeError("Download finished but no output file was found.")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        final = dest.with_suffix(produced[0].suffix)
+        shutil.move(str(produced[0]), str(final))
+        with JOBS_LOCK:
+            JOBS[job_id].update(
+                {"status": "done", "progress": 100, "filepath": str(final),
+                 "filename": final.name, "title": dest.stem, "saved_dir": str(final.parent)}
+            )
+    except DownloadError as e:
+        with JOBS_LOCK:
+            JOBS[job_id].update({"status": "error", "error": _friendly_error(str(e))})
+    except Exception as e:  # noqa: BLE001
+        with JOBS_LOCK:
+            JOBS[job_id].update({"status": "error", "error": _clean(str(e))})
+
+
 def _multi_hook(job_id):
     """Progress hook for batch downloads — tracks the CURRENT item's progress."""
     def hook(d):
@@ -843,6 +903,53 @@ def download():
     )
     t.start()
     return jsonify({"job_id": job_id})
+
+
+@app.route("/course/exists", methods=["POST"])
+def course_exists():
+    """Already saved? Lets a re-run skip a lesson without even opening it."""
+    dest = _course_dest(request.json or {})
+    found = [p for p in dest.parent.glob(f"{dest.stem}.*") if not p.name.endswith(".part")] if dest.parent.exists() else []
+    return jsonify({"exists": bool(found)})
+
+
+@app.route("/course/item", methods=["POST"])
+def course_item():
+    """Download one lesson's stream into the course folder structure."""
+    b = request.json or {}
+    url = (b.get("url") or "").strip()
+    if not url:
+        return jsonify({"error": "Missing url."}), 400
+    dest = _course_dest(b)
+    if dest.parent.exists() and any(
+        not p.name.endswith(".part") for p in dest.parent.glob(f"{dest.stem}.*")
+    ):
+        return jsonify({"skipped": True})
+    job_id = uuid.uuid4().hex[:12]
+    with JOBS_LOCK:
+        JOBS[job_id] = {"status": "queued", "progress": 0, "speed": None, "eta": None,
+                        "error": None, "filepath": None}
+    threading.Thread(
+        target=_run_course_item,
+        args=(job_id, url, b.get("referer"), _quality_selector(b.get("quality")), dest),
+        daemon=True,
+    ).start()
+    return jsonify({"job_id": job_id})
+
+
+@app.route("/course/reveal", methods=["POST"])
+def course_reveal():
+    """Open a course's folder (always resolved inside the Downloads folder)."""
+    folder = SAVE_DIR / _sanitize_name((request.json or {}).get("course"), fallback="Course", limit=100)
+    if not folder.is_dir():
+        return jsonify({"error": "Folder not found."}), 404
+    if sys.platform == "darwin":
+        subprocess.run(["open", str(folder)], check=False)
+    elif os.name == "nt":
+        subprocess.run(["explorer", os.path.normpath(str(folder))], check=False)
+    else:
+        subprocess.run(["xdg-open", str(folder)], check=False)
+    return jsonify({"ok": True})
 
 
 @app.route("/download_multi", methods=["POST"])

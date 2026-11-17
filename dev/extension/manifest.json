@@ -1,13 +1,20 @@
 {
   "manifest_version": 3,
   "name": "Manifest — Video Downloader",
-  "version": "1.1",
+  "version": "1.2",
   "description": "Download the video on the current tab with your local Manifest app — no copy-paste, no app window.",
   "action": {
     "default_popup": "popup.html",
     "default_title": "Download this with Manifest"
   },
-  "permissions": ["activeTab", "contextMenus", "notifications", "storage", "webRequest"],
+  "permissions": [
+    "activeTab",
+    "contextMenus",
+    "notifications",
+    "scripting",
+    "storage",
+    "webRequest"
+  ],
   "host_permissions": [
     "http://127.0.0.1:8000/*",
     "http://localhost:8000/*",
