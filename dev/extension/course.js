@@ -10,7 +10,9 @@ const SRC_WIN = Number(params.get("win"));
 
 let BASE = null;
 let PLAN = [];        // [{url, title, module, mi, li, status, note, el}]
-let SCAN = null;      // raw scan result, for "Copy scan details"
+let SCAN = null;      // best scan result (the frame with the most lessons)
+let SCANS = [];       // every frame's scan, for "Copy scan details"
+let DIAG = null;      // page-structure diagnostic when nothing was found
 let STOP = false;
 let RUNNING = false;
 let MY_TAB = null;
@@ -164,6 +166,35 @@ async function scanCourse() {
   debug.scope = scope.tagName.toLowerCase() + (scope.id ? "#" + scope.id : "");
   debug.modules = modules;
   return { lessons, courseTitle: parts.length > 1 ? parts[parts.length - 1] : (parts[0] || null), debug };
+}
+
+/* Runs INSIDE every frame of the course tab when the scan finds nothing: a
+   compact description of the page so the lesson list can be located. */
+function diagnosePage() {
+  const txt = (el, n = 80) => ((el.innerText || el.textContent || "").replace(/\s+/g, " ").trim()).slice(0, n);
+  const pathOf = (href) => { try { const u = new URL(href, location.href); return u.host + u.pathname; } catch (e) { return href; } };
+  const links = [...document.querySelectorAll("a[href]")];
+  const clickables = [...document.querySelectorAll('button, [role=button], [role=link], [role=treeitem], [role=menuitem], [role=tab], li[tabindex], div[tabindex]')]
+    .filter((el) => txt(el, 200).length > 2);
+  const sig = (el) => el.tagName.toLowerCase() + (el.getAttribute("role") ? `[role=${el.getAttribute("role")}]` : "")
+    + (el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\s+/).slice(0, 3).join(".") : "");
+  // Repeated, similar clickable rows are usually the lesson list.
+  const groups = {};
+  for (const el of clickables) { const k = sig(el); (groups[k] = groups[k] || []).push(txt(el, 70)); }
+  const repeated = Object.entries(groups).filter(([, v]) => v.length >= 4)
+    .sort((a, b) => b[1].length - a[1].length).slice(0, 6)
+    .map(([k, v]) => ({ selector: k, count: v.length, samples: v.slice(0, 6) }));
+  return {
+    frame: pathOf(location.href), top: window === window.top, title: document.title,
+    links: links.length,
+    linkSamples: links.slice(0, 50).map((a) => `${pathOf(a.href)}  «${txt(a, 50)}»`),
+    clickables: clickables.length, repeatedClickables: repeated,
+    expandables: document.querySelectorAll("[aria-expanded]").length,
+    regions: [...document.querySelectorAll("nav, aside, [role=navigation], [role=tree], [role=complementary]")]
+      .slice(0, 6).map((el) => `${sig(el)}  «${txt(el, 120)}»`),
+    iframes: [...document.querySelectorAll("iframe")].map((f) => pathOf(f.src || "about:blank")),
+    videos: document.querySelectorAll("video, mux-player, mux-video").length,
+  };
 }
 
 /* Runs INSIDE a lesson tab: start the player so it requests its stream. */
@@ -387,10 +418,20 @@ async function init() {
   } catch (e) { fatal("The course tab was closed. Open a lesson and try again."); return; }
 
   try {
-    const [{ result }] = await chrome.scripting.executeScript({ target: { tabId: SRC_TAB }, func: scanCourse });
-    SCAN = result;
+    // The lesson list may live in an embedded frame (Whop runs apps in iframes),
+    // so scan every frame and keep the one that found the most lessons.
+    const results = await chrome.scripting.executeScript({ target: { tabId: SRC_TAB, allFrames: true }, func: scanCourse });
+    SCANS = results.map((r) => r.result).filter(Boolean);
+    SCAN = [...SCANS].sort((a, b) => b.lessons.length - a.lessons.length)[0] || null;
   } catch (e) { fatal("Couldn't read the course page: " + e.message); return; }
-  if (!SCAN || !SCAN.lessons.length) { fatal("Couldn't find the lesson list on this page."); return; }
+  if (!SCAN || !SCAN.lessons.length) {
+    try {
+      const d = await chrome.scripting.executeScript({ target: { tabId: SRC_TAB, allFrames: true }, func: diagnosePage });
+      DIAG = d.map((r) => r.result).filter(Boolean);
+    } catch (e) { DIAG = [{ error: e.message }]; }
+    fatal("Couldn't find the lesson list on this page.");
+    return;
+  }
 
   PLAN = buildPlan(SCAN.lessons);
   $("course").value = cleanTitle(SCAN.courseTitle) || "Course";
@@ -400,7 +441,11 @@ async function init() {
 }
 
 function copyScan() {
-  const report = JSON.stringify({ debug: SCAN && SCAN.debug, lessons: SCAN && SCAN.lessons.slice(0, 40) }, null, 2);
+  const report = JSON.stringify({
+    scans: SCANS.map((x) => ({ debug: x.debug, found: x.lessons.length })),
+    lessons: SCAN ? SCAN.lessons.slice(0, 40) : [],
+    page: DIAG,
+  }, null, 2);
   navigator.clipboard.writeText(report).then(() => {
     for (const id of ["copyScan", "copyScan2"]) $(id).textContent = "Copied ✓";
   });
