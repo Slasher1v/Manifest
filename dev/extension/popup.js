@@ -192,7 +192,11 @@ $("againBtn").onclick = () => show("info");
 $("retryBtn").onclick = () => init();
 $("courseBtn").onclick = async () => {
   const tab = await getActiveTab();
-  chrome.tabs.create({ url: chrome.runtime.getURL(`course.html?tab=${tab.id}&win=${tab.windowId}`) });
+  // Its own small window, so the course tab stays visible (and playable) behind it.
+  chrome.windows.create({
+    url: chrome.runtime.getURL(`course.html?tab=${tab.id}&win=${tab.windowId}`),
+    type: "popup", width: 560, height: 820,
+  });
   window.close();
 };
 

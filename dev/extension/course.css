@@ -67,3 +67,7 @@ select option { background: #13203a; }
 .lesson .s { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .s.done { color: var(--green); } .s.skipped { color: var(--green); opacity: .7; }
 .s.error, .s.drm { color: var(--red); } .s.novideo { color: var(--amber); }
+.note { background: rgba(86,199,255,0.08); border: 1px solid rgba(120,210,255,0.3); border-radius: 12px;
+  padding: 11px 13px; font-size: 13px; line-height: 1.5; margin: 12px 0 0; }
+.err { color: var(--red); font-size: 13px; margin-top: 12px; background: rgba(255,111,111,0.08);
+  border: 1px solid rgba(255,111,111,0.28); padding: 10px 12px; border-radius: 10px; }

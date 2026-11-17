@@ -16,6 +16,8 @@ let DIAG = null;      // page-structure diagnostic when nothing was found
 let STOP = false;
 let RUNNING = false;
 let MY_TAB = null;
+const USED = new Set(); // streams already downloaded this run (path only) — never reuse one
+const streamKey = (u) => u.split("?")[0];
 
 /* ======================================================================= */
 /* Runs INSIDE the course page (injected). Must be self-contained.          */
@@ -26,8 +28,31 @@ async function scanCourse() {
   const hereSegs = segsOf(here);
   const keyOf = (u) => u.origin + u.pathname.replace(/\/$/, "") + u.search;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const REGION = "nav, aside, [role=navigation], [role=tree], [role=complementary]";
+  const CLICKABLE = "button, [role=button], [role=link], [role=treeitem], li[tabindex], div[tabindex]";
   const HEAD = "h1,h2,h3,h4,h5,h6,[role=heading],[aria-expanded],summary";
   const debug = { url: here.href, title: document.title, clicks: 0, harvests: [] };
+
+  // Lines that are pure metadata (type labels, status) — never a title.
+  const META = /^(multimedia|video|text|quiz|pdf|file|assignment|audio|completed?|done|locked|new|in progress|start|resume)$/i;
+  // header=true for module names: also strip "5 lessons", "1h 20m", "Completed".
+  const clean = (t, header = false) => (t || "")
+    .split("\n").map((s) => s.trim()).filter(Boolean)
+    .map((s) => {
+      s = s.replace(/\d{1,2}:\d{2}(:\d{2})?\s*$/, "")        // trailing duration, even if glued on
+        .replace(/^\s*\d{1,2}:\d{2}(:\d{2})?/, "")             // leading duration
+        .replace(/\b\d{1,2}:\d{2}(:\d{2})?\b/g, "")
+        .replace(/\b\d+\s*\/\s*\d+\b/g, "")                    // "3/8"
+        .replace(/[✓✔•·]+/g, " ");
+      if (header) {
+        s = s.replace(/\d+\s*(lessons?|videos?|items?|modules?|chapters?)\b/gi, "")
+          .replace(/\b\d+\s*(h|hrs?|hours?|m|mins?|minutes?|s|secs?|seconds?)\b/gi, "")
+          .replace(/\b(completed?|locked)\b/gi, "");
+      }
+      s = s.replace(/\s+(multimedia|completed)\s*$/i, "");      // label glued after a title
+      return s.replace(/\s{2,}/g, " ").trim();
+    })
+    .filter((s) => /[a-z]/i.test(s) && !META.test(s));
 
   function anchors(root) {
     const out = [];
@@ -42,9 +67,58 @@ async function scanCourse() {
     while (node && !els.every((e) => node.contains(e))) node = node.parentElement;
     return node;
   }
-  // Lessons are siblings of the current page: same path depth, same path except the
-  // last k segments. Take the k that groups the most links inside one region
-  // (a sidebar) rather than scattered across the whole page.
+  function sidebarOf(box) {
+    let el = box;
+    for (let i = 0; i < 6 && el && el !== document.body; i++) {
+      if (el.matches(REGION)) return el;
+      el = el.parentElement;
+    }
+    let up = box;
+    for (let i = 0; i < 3 && up.parentElement && up.parentElement !== document.body; i++) up = up.parentElement;
+    return up;
+  }
+
+  // Walk a sidebar in document order. Each lesson takes the module name from the
+  // last heading/toggle — or plain label text — before it. Text inside a lesson's
+  // own row (durations, "Mark complete"…) never counts as a module name.
+  function walkOutline(scope, lessonEls, headers = []) {
+    const set = new Set(lessonEls);
+    const rowOf = (el) => {
+      let r = el;
+      while (r.parentElement && r.parentElement !== scope
+        && lessonEls.filter((x) => r.parentElement.contains(x)).length === 1) r = r.parentElement;
+      return r;
+    };
+    const rows = lessonEls.map(rowOf);
+    const out = [];
+    let module = "";
+    const w = document.createTreeWalker(scope, NodeFilter.SHOW_ELEMENT);
+    for (let el = w.currentNode; el; el = w.nextNode()) {
+      if (set.has(el)) {
+        // innerText is empty for hidden (collapsed) content — fall back to raw text.
+        const title = clean(el.innerText || el.textContent).sort((p, q) => q.length - p.length)[0]
+          || el.getAttribute("aria-label") || el.getAttribute("title") || "";
+        out.push({ el, title, module });
+        continue;
+      }
+      if (el === scope || rows.some((r) => r.contains(el)) || lessonEls.some((x) => el.contains(x))) continue;
+      const t = el.matches(HEAD)
+        ? clean(el.innerText || el.textContent, true)[0]
+        : clean([...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.nodeValue).join(" "), true)[0];
+      if (t && t.length <= 120) { module = t; if (!headers.includes(t)) headers.push(t); }
+    }
+    return out;
+  }
+  const finish = (mode, lessons, extra = {}) => {
+    // Only trust module grouping if most lessons got one.
+    if (lessons.filter((l) => l.module).length < lessons.length / 2) lessons.forEach((l) => (l.module = ""));
+    // Tab titles here read "Course | Community | Site" — the course comes first.
+    const parts = (document.title || "").split(/\s+[|·–—]\s+/).map((s) => s.trim()).filter((s) => s && !/^whop$/i.test(s));
+    debug.modules = [...new Set(lessons.map((l) => l.module))];
+    return { mode, lessons, courseTitle: parts[0] || null, debug, ...extra };
+  };
+
+  /* ---- A) lessons are links: same-depth siblings of the current URL ---- */
   function findPattern() {
     const all = anchors(document);
     let best = null;
@@ -60,112 +134,114 @@ async function scanCourse() {
     }
     return best;
   }
-  function sidebarOf(box) {
-    let el = box;
-    for (let i = 0; i < 6 && el && el !== document.body; i++) {
-      if (el.matches("nav, aside, [role=navigation], [role=tree], [role=complementary]")) return el;
-      el = el.parentElement;
+  function harvest(scope, test, headers) {
+    const seen = new Set(); const els = []; const byEl = new Map();
+    for (const x of anchors(scope)) {
+      if (!test(x.u)) continue;
+      const key = keyOf(x.u);
+      if (seen.has(key)) continue;
+      seen.add(key); els.push(x.a); byEl.set(x.a, x);
     }
-    let up = box;
-    for (let i = 0; i < 3 && up.parentElement && up.parentElement !== document.body; i++) up = up.parentElement;
-    return up;
+    return walkOutline(scope, els, headers).map((it) => {
+      const x = byEl.get(it.el);
+      return { url: x.u.href, key: keyOf(x.u), title: it.title, module: it.module };
+    });
   }
-  const clean = (t) => (t || "")
-    .split("\n").map((s) => s.trim()).filter(Boolean)
-    .map((s) => s.replace(/\d{1,2}:\d{2}(:\d{2})?\s*$/, "")   // trailing duration, even if glued on
-      .replace(/^\s*\d{1,2}:\d{2}(:\d{2})?/, "")                   // leading duration
-      .replace(/\b\d{1,2}:\d{2}(:\d{2})?\b/g, "")
-      .replace(/\b\d+\s*(lessons?|videos?|items?|modules?)\b/gi, "")
-      .replace(/\b\d+\s*\/\s*\d+\b/g, "")
-      .replace(/\b(completed?|done|locked|new)\b/gi, "")
-      .replace(/[✓✔•·]+/g, "").replace(/\s{2,}/g, " ").trim())
-    .filter((s) => /[a-z]/i.test(s));
 
-  // One pass over the sidebar in document order: headings / toggles name the
-  // module for the lesson links that follow them.
-  function harvest(scope, test) {
-    const lessonAnchors = anchors(scope).filter((x) => test(x.u));
-    const byEl = new Map(lessonAnchors.map((x) => [x.a, x]));
-    const isLessonish = (el) => lessonAnchors.some((x) => x.a.contains(el) || el.contains(x.a));
-    const lessons = []; const headers = []; const seen = new Set();
-    let module = "";
-    const w = document.createTreeWalker(scope, NodeFilter.SHOW_ELEMENT);
-    for (let el = w.currentNode; el; el = w.nextNode()) {
-      const x = byEl.get(el);
-      if (x) {
-        const key = keyOf(x.u);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        // innerText is empty for hidden (collapsed) content — fall back to raw text.
-        const title = clean(el.innerText || el.textContent).sort((p, q) => q.length - p.length)[0]
-          || el.getAttribute("aria-label") || el.getAttribute("title") || "";
-        lessons.push({ url: x.u.href, key, title, module });
-      } else if (el !== scope && el.matches(HEAD) && !isLessonish(el)) {
-        const t = clean(el.innerText || el.textContent)[0];
-        if (t && t.length <= 120) { module = t; headers.push(t); }
+  const pat = findPattern();
+  if (pat) {
+    let scope = sidebarOf(pat.box);
+    const byModule = new Map(); const headers = []; const seenKey = new Map();
+    const absorb = (list) => {
+      for (const l of list) {
+        if (seenKey.has(l.key)) {
+          const prev = seenKey.get(l.key);
+          if (!prev.title && l.title) prev.title = l.title; // first seen while hidden
+          continue;
+        }
+        seenKey.set(l.key, l);
+        if (!byModule.has(l.module)) byModule.set(l.module, []);
+        byModule.get(l.module).push(l);
+      }
+      debug.harvests.push(list.length);
+    };
+    absorb(harvest(scope, pat.test, headers));
+    // Open each collapsed module one at a time (works with one-open-at-a-time accordions).
+    const isToggle = (el) => !(el.tagName === "A" && el.getAttribute("href") && !el.getAttribute("href").startsWith("#"));
+    const toggles = [...scope.querySelectorAll('[aria-expanded="false"], details:not([open]) > summary')].filter(isToggle);
+    for (const t of toggles.slice(0, 100)) {
+      if (!t.isConnected || t.getAttribute("aria-expanded") === "true") continue;
+      try { t.click(); debug.clicks++; } catch (e) { continue; }
+      await wait(450);
+      if (!scope.isConnected) { const p = findPattern(); if (!p) break; scope = sidebarOf(p.box); }
+      absorb(harvest(scope, pat.test, headers));
+    }
+    // Modules in sidebar order (headings stay visible even when collapsed);
+    // lessons that appear before any module name come first.
+    const rank = (m) => (m === "" ? -1 : headers.indexOf(m));
+    const mods = [...byModule.keys()].sort((a, b) => rank(a) - rank(b));
+    const lessons = [];
+    for (const m of mods) for (const l of byModule.get(m)) lessons.push({ url: l.url, title: l.title, module: l.module });
+    debug.k = pat.k;
+    debug.scope = scope.tagName.toLowerCase();
+    if (lessons.length >= 2) return finish("link", lessons);
+  }
+
+  /* ---- B) lessons are buttons that switch the video in place (e.g. Whop) ---- */
+  // The lesson list = the biggest group of look-alike clickable rows inside a
+  // sidebar. "Look-alike" tolerates the current lesson having extra classes.
+  const classesOf = (el) => new Set((typeof el.className === "string" ? el.className : "").split(/\s+/).filter(Boolean));
+  const jaccard = (a, b) => { let i = 0; for (const x of a) if (b.has(x)) i++; const u = a.size + b.size - i; return u ? i / u : 1; };
+  let best = null;
+  for (const region of document.querySelectorAll(REGION)) {
+    const els = [...region.querySelectorAll(CLICKABLE)]
+      .filter((el) => !el.hasAttribute("aria-expanded") && /[a-z]/i.test(el.innerText || el.textContent || ""));
+    const byTag = new Map();
+    for (const el of els) {
+      const k = el.tagName + "|" + (el.getAttribute("role") || "");
+      if (!byTag.has(k)) byTag.set(k, []);
+      byTag.get(k).push(el);
+    }
+    for (const group of byTag.values()) {
+      if (group.length < 3) continue;
+      const counts = new Map();
+      for (const el of group) { const c = [...classesOf(el)].sort().join(" "); counts.set(c, (counts.get(c) || 0) + 1); }
+      // Try the most common class sets as the "typical" row; score by size times
+      // text length (lesson titles are long; icon/"Save" buttons are short).
+      for (const [c] of [...counts.entries()].sort((p, q) => q[1] - p[1]).slice(0, 5)) {
+        const typical = new Set(c.split(" ").filter(Boolean));
+        // 0.5 still admits the current lesson's extra "active" styling.
+        const members = group.filter((el) => jaccard(classesOf(el), typical) >= 0.5);
+        if (members.length < 3) continue;
+        const avgText = members.reduce((n, el) => n + (el.innerText || el.textContent || "").trim().length, 0) / members.length;
+        const score = members.length * Math.min(avgText, 120); // many rows AND real titles
+        if (!best || score > best.score) best = { region, els: members, score };
       }
     }
-    return { lessons, headers };
   }
+  if (!best) return { lessons: [], courseTitle: null, debug };
+  const items = walkOutline(best.region, best.els);
+  // Tag each lesson so it can be clicked later, one by one.
+  items.forEach((it, i) => it.el.setAttribute("data-manifest-lesson", String(i)));
+  debug.scope = best.region.tagName.toLowerCase();
+  return finish("click", items.map((it, i) => ({ idx: i, title: it.title, module: it.module })), { frameUrl: here.href });
+}
 
-  let pat = findPattern();
-  if (!pat) {
-    // Every module might be collapsed: open toggles in navigation areas and retry.
-    for (const t of document.querySelectorAll('nav [aria-expanded="false"], aside [aria-expanded="false"], [role=navigation] [aria-expanded="false"]')) {
-      try { t.click(); debug.clicks++; } catch (e) {}
-    }
-    await wait(800);
-    pat = findPattern();
+/* Runs INSIDE the course tab (click-through mode): open lesson #i. */
+function clickLesson(i, title) {
+  document.querySelectorAll("video").forEach((v) => { try { v.pause(); } catch (e) {} }); // stop the previous lesson
+  let el = document.querySelector(`[data-manifest-lesson="${i}"]`);
+  if (!el && title) {
+    // The list was re-rendered and lost our tags: find the lesson by its title.
+    const norm = (s) => (s || "").replace(/\s+/g, " ").trim().toLowerCase();
+    const want = norm(title);
+    el = [...document.querySelectorAll("button, [role=button], [role=link], [role=treeitem], li[tabindex], div[tabindex]")]
+      .find((b) => norm(b.innerText).includes(want));
   }
-  if (!pat) return { lessons: [], courseTitle: null, debug };
-  let scope = sidebarOf(pat.box);
-
-  const byModule = new Map();   // module name -> lessons, in order
-  const moduleOrder = [];
-  const seenKey = new Set();
-  const absorb = (h) => {
-    for (const n of h.headers) if (!moduleOrder.includes(n)) moduleOrder.push(n);
-    for (const l of h.lessons) {
-      if (seenKey.has(l.key)) {
-        // A lesson first seen while hidden may have had no readable title yet.
-        const prev = [...byModule.values()].flat().find((x) => x.key === l.key);
-        if (prev && !prev.title && l.title) prev.title = l.title;
-        continue;
-      }
-      seenKey.add(l.key);
-      if (!byModule.has(l.module)) byModule.set(l.module, []);
-      byModule.get(l.module).push(l);
-    }
-    debug.harvests.push(h.lessons.length);
-  };
-  absorb(harvest(scope, pat.test));
-
-  // Open each collapsed module one at a time and collect its lessons — this also
-  // works for accordions that only keep one module open.
-  const isToggle = (el) => !(el.tagName === "A" && el.getAttribute("href") && !el.getAttribute("href").startsWith("#"));
-  const toggles = [...scope.querySelectorAll('[aria-expanded="false"], details:not([open]) > summary')].filter(isToggle);
-  for (const t of toggles.slice(0, 100)) {
-    if (!t.isConnected || t.getAttribute("aria-expanded") === "true") continue;
-    try { t.click(); debug.clicks++; } catch (e) { continue; }
-    await wait(450);
-    if (!scope.isConnected) { const p = findPattern(); if (!p) break; scope = sidebarOf(p.box); }
-    absorb(harvest(scope, pat.test));
-  }
-
-  const modules = [...byModule.keys()].sort((a, b) =>
-    (a === "" ? -1 : moduleOrder.indexOf(a)) - (b === "" ? -1 : moduleOrder.indexOf(b)));
-  let lessons = [];
-  for (const m of modules) lessons.push(...byModule.get(m));
-  lessons = lessons.map(({ url, title, module }) => ({ url, title, module }));
-  // Only trust module grouping if most lessons got one.
-  if (lessons.filter((l) => l.module).length < lessons.length / 2) lessons.forEach((l) => (l.module = ""));
-
-  const parts = (document.title || "").split(/\s+[|·–—-]\s+/).map((s) => s.trim())
-    .filter((s) => s && !/^whop$/i.test(s));
-  debug.k = pat.k;
-  debug.scope = scope.tagName.toLowerCase() + (scope.id ? "#" + scope.id : "");
-  debug.modules = modules;
-  return { lessons, courseTitle: parts.length > 1 ? parts[parts.length - 1] : (parts[0] || null), debug };
+  if (!el) return false;
+  el.scrollIntoView({ block: "center" });
+  el.click();
+  return true;
 }
 
 /* Runs INSIDE every frame of the course tab when the scan finds nothing: a
@@ -203,7 +279,8 @@ function nudgePlay() {
     try { el.muted = true; const p = el.play && el.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
   };
   document.querySelectorAll("video, audio, mux-player, mux-video, media-player, hls-video").forEach(play);
-  const btn = document.querySelector('button[aria-label*="play" i], [class*="play-button" i], [data-testid*="play" i]');
+  const btn = [...document.querySelectorAll('button[aria-label], [class*="play-button" i], [data-testid*="play" i]')]
+    .find((b) => /\bplay\b/i.test(b.getAttribute("aria-label") || "") || !b.hasAttribute("aria-label"));
   if (btn) { try { btn.click(); } catch (e) {} }
 }
 
@@ -211,6 +288,7 @@ function nudgePlay() {
 /* Page logic                                                              */
 /* ======================================================================= */
 function show(id, on = true) { $(id).classList.toggle("hidden", !on); }
+function showError(msg) { $("runError").textContent = msg; show("runError"); }
 function fatal(msg) { show("scanning", false); $("fatalMsg").textContent = msg; show("fatal"); }
 
 function buildPlan(lessons) {
@@ -315,6 +393,38 @@ async function captureStream(url) {
   }
 }
 
+/** Click-through mode: open lesson #idx in the course tab itself and catch the
+ *  stream its player loads. Returns { stream, referer, clicked }. */
+async function captureByClick(item) {
+  const found = [];
+  let lastAt = 0;
+  const onReq = (d) => {
+    if (/^https?:/.test(d.url) && STREAM_RE.test(d.url) && !USED.has(streamKey(d.url)) && !found.includes(d.url)) {
+      found.push(d.url); lastAt = Date.now();
+    }
+  };
+  chrome.webRequest.onBeforeRequest.addListener(onReq, { urls: ["<all_urls>"], tabId: SRC_TAB });
+  try {
+    const target = { tabId: SRC_TAB, ...(SCAN.frameId ? { frameIds: [SCAN.frameId] } : {}) };
+    const [{ result: clicked }] = await chrome.scripting.executeScript({ target, func: clickLesson, args: [item.idx, item.title] });
+    if (!clicked) return { stream: null, clicked: false };
+    const t0 = Date.now();
+    let nudged = false;
+    while (Date.now() - t0 < 30000) {
+      await sleep(500);
+      if (found.length && Date.now() - lastAt > 1500) break; // master + renditions have settled
+      if (!found.length && !nudged && Date.now() - t0 > 6000) {
+        nudged = true; // some players only load the stream once playback starts
+        try { await chrome.scripting.executeScript({ target: { tabId: SRC_TAB, allFrames: true }, func: nudgePlay }); } catch (e) {}
+      }
+    }
+    const tab = await chrome.tabs.get(SRC_TAB);
+    return { stream: pickStream(found), referer: tab.url, clicked: true };
+  } finally {
+    chrome.webRequest.onBeforeRequest.removeListener(onReq);
+  }
+}
+
 /** Follow a Manifest job until it finishes. */
 async function waitJob(jobId, item) {
   for (;;) {
@@ -342,12 +452,13 @@ async function run() {
   if (RUNNING) return;
   RUNNING = true;
   STOP = false;
-  show("startBtn", false); show("retryBtn", false); show("stopBtn"); show("progress"); show("summary", false);
+  show("startBtn", false); show("retryBtn", false); show("stopBtn"); show("progress"); show("summary", false); show("runError", false);
   $("stopBtn").disabled = false;
   $("stopBtn").textContent = "Stop after this lesson";
   $("course").disabled = true; $("quality").disabled = true;
   const course = $("course").value.trim() || "Course";
   const quality = $("quality").value;
+  let missedClicks = 0;
   updateOverall();
 
   for (const item of PLAN) {
@@ -362,11 +473,25 @@ async function run() {
 
       mark(item, "busy", "opening lesson…");
       $("curText").textContent = `${item.title} — opening lesson…`;
-      const stream = await captureStream(item.url);
+      let stream, referer = item.url;
+      if (SCAN.mode === "click") {
+        const c = await captureByClick(item);
+        if (!c.clicked) {
+          mark(item, "error", "Couldn't find this lesson in the course tab.");
+          // Twice in a row = the course tab was navigated away or closed: stop cleanly.
+          if (++missedClicks >= 2) { STOP = true; showError("Lost the lesson list — go back to the course in that tab, then press Continue."); break; }
+          continue;
+        }
+        missedClicks = 0;
+        stream = c.stream; referer = c.referer;
+      } else {
+        stream = await captureStream(item.url);
+      }
       if (!stream) { mark(item, "novideo", "No video stream found on this lesson."); continue; }
+      USED.add(streamKey(stream));
 
       mark(item, "busy", "starting download…");
-      const { r, d } = await mPost(BASE, "/course/item", { ...body, url: stream, referer: item.url });
+      const { r, d } = await mPost(BASE, "/course/item", { ...body, url: stream, referer });
       if (!r.ok) { mark(item, /DRM/.test((d && d.error) || "") ? "drm" : "error", (d && d.error) || "Couldn't start."); continue; }
       if (d.skipped) { mark(item, "skipped"); continue; }
       const res = await waitJob(d.job_id, item);
@@ -421,7 +546,7 @@ async function init() {
     // The lesson list may live in an embedded frame (Whop runs apps in iframes),
     // so scan every frame and keep the one that found the most lessons.
     const results = await chrome.scripting.executeScript({ target: { tabId: SRC_TAB, allFrames: true }, func: scanCourse });
-    SCANS = results.map((r) => r.result).filter(Boolean);
+    SCANS = results.filter((r) => r.result).map((r) => ({ ...r.result, frameId: r.frameId }));
     SCAN = [...SCANS].sort((a, b) => b.lessons.length - a.lessons.length)[0] || null;
   } catch (e) { fatal("Couldn't read the course page: " + e.message); return; }
   if (!SCAN || !SCAN.lessons.length) {
@@ -434,6 +559,7 @@ async function init() {
   }
 
   PLAN = buildPlan(SCAN.lessons);
+  if (SCAN.mode === "click") show("clickNote");
   $("course").value = cleanTitle(SCAN.courseTitle) || "Course";
   show("scanning", false);
   show("setup");
