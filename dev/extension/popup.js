@@ -3,6 +3,11 @@
 const BASES = ["http://127.0.0.1:8000", "http://localhost:8000"];
 let BASE = BASES[0];
 let TAB_URL = "";
+let TAB_ID = -1;
+let TAB_TITLE = "";
+// What we're downloading: the page itself, or a stream its player loaded
+// (then sent with the page as referer + a title, since raw streams have none).
+let CTX = { url: "" };
 let pollTimer = null;
 let currentJob = null;
 let bestFmt = null;
@@ -24,12 +29,22 @@ async function api(path, body) {
   return { res, data };
 }
 
-function getActiveTabUrl() {
+function getActiveTab() {
   return new Promise((resolve) => {
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      resolve(tabs && tabs[0] ? tabs[0].url || "" : "");
-    });
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => resolve((tabs && tabs[0]) || {}));
   });
+}
+function capturedStream(tabId) {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage({ type: "stream", tabId }, (resp) => resolve((resp && resp.url) || null));
+  });
+}
+function cleanTitle(t) {
+  return (t || "").replace(/\s*[|\-–—]\s*Whop\s*$/i, "").trim() || null;
+}
+function noVideo(msg) {
+  show("novideo");
+  if (msg) $("novideo").querySelector("p").textContent = msg;
 }
 
 async function pickBase() {
@@ -46,20 +61,36 @@ async function init() {
   clearError();
   $("dot").className = "dot";
   show("loading");
-  TAB_URL = await getActiveTabUrl();
+  const tab = await getActiveTab();
+  TAB_URL = tab.url || "";
+  TAB_ID = tab.id == null ? -1 : tab.id;
+  TAB_TITLE = tab.title || "";
+
+  // If a right-click download failed on this tab, say why.
+  const sk = `status_${TAB_ID}`;
+  const last = (await chrome.storage.session.get(sk))[sk];
+  if (last) { showError(last); chrome.storage.session.remove(sk); chrome.action.setBadgeText({ tabId: TAB_ID, text: "" }); }
 
   if (!(await pickBase())) { $("dot").className = "dot off"; show("offline"); return; }
   $("dot").className = "dot ok";
 
-  if (!TAB_URL || !/^https?:/i.test(TAB_URL)) { show("novideo"); return; }
+  if (!/^https?:/i.test(TAB_URL)) { noVideo(); return; }
 
-  const { res, data } = await api("/info", { url: TAB_URL });
-  if (!res.ok) {
-    show("novideo");
-    if (data && data.error) $("novideo").querySelector("p").textContent = data.error;
+  // 1) The page itself (YouTube, TikTok, …).
+  let { res, data } = await api("/info", { url: TAB_URL });
+  if (res.ok) { CTX = { url: TAB_URL }; renderInfo(data); return; }
+
+  // 2) Players that stream into a blob: (Whop, course sites…): use the stream
+  //    playlist this tab's player loaded, with the page as referer.
+  const stream = await capturedStream(TAB_ID);
+  if (stream) {
+    const title = cleanTitle(TAB_TITLE);
+    ({ res, data } = await api("/info", { url: stream, referer: TAB_URL, title }));
+    if (res.ok) { CTX = { url: stream, referer: TAB_URL, title }; renderInfo(data); return; }
+    noVideo((data && data.error) || "Couldn't read this video's stream.");
     return;
   }
-  renderInfo(data);
+  noVideo("Couldn't find a video on this page. If there is one, press play on it (or reload the page), then click Manifest again.");
 }
 
 function renderInfo(d) {
@@ -104,7 +135,7 @@ async function startDownload(sel, label) {
   $("pStatus").textContent = "Starting…";
   $("openBtn").classList.add("hidden");
   $("againBtn").classList.add("hidden");
-  const { res, data } = await api("/download", { url: TAB_URL, format_id: sel.format_id, kind: sel.kind });
+  const { res, data } = await api("/download", { ...CTX, format_id: sel.format_id, kind: sel.kind });
   if (!res.ok) { showError((data && data.error) || "Couldn't start the download."); show("info"); return; }
   poll(data.job_id);
 }
@@ -117,7 +148,7 @@ async function startTranscript() {
   $("pStatus").textContent = "Reading captions…";
   $("openBtn").classList.add("hidden");
   $("againBtn").classList.add("hidden");
-  const { res, data } = await api("/download", { url: TAB_URL, kind: "transcript" });
+  const { res, data } = await api("/download", { ...CTX, kind: "transcript" });
   if (!res.ok) { showError((data && data.error) || "Couldn't fetch the transcript."); show("info"); return; }
   poll(data.job_id);
 }

@@ -15,6 +15,7 @@ import sys
 import threading
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 
 from flask import (
     Flask,
@@ -170,6 +171,12 @@ def _friendly_error(msg):
             "       $env:MANIFEST_COOKIES_FILE = 'C:\\path\\to\\cookies.txt'\n"
             "       .\\Manifest.bat"
         )
+    if "drm" in clean.lower():
+        return (
+            "This video is DRM-protected — the platform encrypts it specifically "
+            "to prevent downloading, so Manifest can't save it. Ask the creator "
+            "for a downloadable copy, or check if the platform offers offline viewing."
+        )
     return f"Couldn't read that link: {clean}"
 
 
@@ -178,13 +185,18 @@ def _looks_like_cookie_failure(msg):
     return "dpapi" in m or "failed to decrypt" in m or "could not copy" in m
 
 
-def _base_ydl_opts():
-    """Options shared by info-extraction and downloading."""
+def _base_ydl_opts(referer=None):
+    """Options shared by info-extraction and downloading. `referer` is the page
+    a raw stream was found on (sent by the browser extension); many players'
+    CDNs only serve the stream when the request says where it came from."""
     opts = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,  # one video at a time keeps the UX predictable
     }
+    if referer:
+        p = urlparse(referer)
+        opts["http_headers"] = {"Referer": referer, "Origin": f"{p.scheme}://{p.netloc}"}
     if COOKIES_FILE:
         # Explicit file beats browser extraction; needed on Windows with Chrome 127+
         # where the encrypted cookie store can't be read by external programs.
@@ -218,9 +230,10 @@ def _extract_with_fallback(url, opts):
             return ydl.extract_info(url, download=False), True
 
 
-def extract_info(url):
-    """Probe a URL and return a normalized dict of formats — no download."""
-    opts = _base_ydl_opts()
+def extract_info(url, referer=None, title=None):
+    """Probe a URL and return a normalized dict of formats — no download.
+    `title` overrides the name for raw streams (which have no real title)."""
+    opts = _base_ydl_opts(referer)
     info, cookie_fallback = _extract_with_fallback(url, opts)
 
     # Some extractors return a playlist even with noplaylist; take first entry.
@@ -229,7 +242,11 @@ def extract_info(url):
 
     formats = []
     seen = set()
+    drm_seen = False
     for f in info.get("formats", []):
+        if f.get("has_drm"):
+            drm_seen = True  # encrypted by the platform — never offered
+            continue
         # Skip storyboards / images / formats with no real media.
         if f.get("vcodec") == "none" and f.get("acodec") == "none":
             continue
@@ -281,10 +298,12 @@ def extract_info(url):
         return (kind_rank, -f["height"], -f["abr"])
 
     formats.sort(key=sort_key)
+    if not formats and drm_seen:
+        raise DownloadError("This video is DRM protected")
 
     result = {
         "id": info.get("id"),
-        "title": info.get("title"),
+        "title": title or info.get("title"),
         "uploader": info.get("uploader") or info.get("channel"),
         "thumbnail": info.get("thumbnail"),
         "duration": info.get("duration"),
@@ -498,9 +517,9 @@ def _run_transcript(job_id, url, lang=None):
             JOBS[job_id].update({"status": "error", "error": _clean(str(e))})
 
 
-def _run_download(job_id, url, format_selector, audio_only, clip=None):
+def _run_download(job_id, url, format_selector, audio_only, clip=None, referer=None, title_override=None):
     outtmpl = str(DOWNLOAD_DIR / f"{job_id}.%(ext)s")
-    opts = _base_ydl_opts()
+    opts = _base_ydl_opts(referer)
     opts.update(
         {
             "outtmpl": outtmpl,
@@ -544,7 +563,7 @@ def _run_download(job_id, url, format_selector, audio_only, clip=None):
 
         filepath = produced[0]
         # Build a friendly filename from the title (cap length for the filesystem).
-        title = info.get("title") or "video"
+        title = title_override or info.get("title") or "video"
         safe = _sanitize_name(title)
         if clip:
             safe = f"{safe} [{_clip_tag(*clip)}]"
@@ -749,11 +768,12 @@ def api_transcript():
 
 @app.route("/info", methods=["POST"])
 def info():
-    url = (request.json or {}).get("url", "").strip()
+    body = request.json or {}
+    url = (body.get("url") or "").strip()
     if not url:
         return jsonify({"error": "Please paste a link."}), 400
     try:
-        data = extract_info(url)
+        data = extract_info(url, referer=body.get("referer"), title=body.get("title"))
         return jsonify(data)
     except DownloadError as e:
         return jsonify({"error": _friendly_error(str(e))}), 400
@@ -818,7 +838,7 @@ def download():
 
     t = threading.Thread(
         target=_run_download,
-        args=(job_id, url, selector, audio_only, clip),
+        args=(job_id, url, selector, audio_only, clip, body.get("referer"), body.get("title")),
         daemon=True,
     )
     t.start()
