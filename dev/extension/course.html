@@ -2,12 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Manifest — Course download</title>
 <link rel="stylesheet" href="course.css" />
 </head>
 <body>
   <div class="wrap">
     <header>
+      <button id="backBtn" class="back hidden" title="Back to this tab's video">←</button>
       <span class="logo">⬇ Manifest</span>
       <span class="sub">Course download</span>
     </header>
@@ -15,6 +17,13 @@
     <div id="offline" class="card hidden">
       <div class="big">Manifest isn't running</div>
       <p class="muted">Open the Manifest app (it can stay minimized), then reload this page.</p>
+    </div>
+
+    <div id="outdated" class="card hidden">
+      <div class="big">Manifest needs a restart</div>
+      <p class="muted">The Manifest app that's open is an older copy that doesn't have course downloads yet.
+        <b>Quit Manifest completely</b> (⌘Q on its window) and open it again, then press <b>Check again</b>.</p>
+      <button id="recheckBtn" class="btn btn-primary">Check again</button>
     </div>
 
     <div id="fatal" class="card hidden">
@@ -44,7 +53,7 @@
       <p id="clickNote" class="note hidden">This course switches lessons in place, so Manifest will
         <b>click through the lessons in your course tab</b> for you. Leave that tab on the course and
         don't use it while this runs — keep browsing in another window.</p>
-      <p class="muted">Check the lesson list below matches the course before starting. Keep this tab, Chrome and
+      <p class="muted">Check the lesson list below matches the course before starting. Keep <span id="keepWhat">this tab</span>, Chrome and
         Manifest open while it runs. If it stops for any reason, just start again — lessons already saved are skipped.</p>
       <div class="actions">
         <button id="startBtn" class="btn btn-primary">⬇ Download all lessons</button>

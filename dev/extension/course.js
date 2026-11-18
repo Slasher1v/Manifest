@@ -7,6 +7,7 @@ const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const SRC_TAB = Number(params.get("tab"));
 const SRC_WIN = Number(params.get("win"));
+const IS_PANEL = params.has("panel"); // docked in the side panel (vs. its own window)
 
 let BASE = null;
 let PLAN = [];        // [{url, title, module, mi, li, status, note, el}]
@@ -15,7 +16,6 @@ let SCANS = [];       // every frame's scan, for "Copy scan details"
 let DIAG = null;      // page-structure diagnostic when nothing was found
 let STOP = false;
 let RUNNING = false;
-let MY_TAB = null;
 const USED = new Set(); // streams already downloaded this run (path only) — never reuse one
 const streamKey = (u) => u.split("?")[0];
 
@@ -321,12 +321,16 @@ function renderOutline() {
     const row = document.createElement("div");
     row.className = "lesson";
     const n = document.createElement("span"); n.className = "n"; n.textContent = String(item.li).padStart(2, "0");
-    const t = document.createElement("span"); t.className = "t"; t.textContent = item.title; t.title = item.url;
+    const t = document.createElement("span"); t.className = "t"; t.title = item.title;
+    const tt = document.createElement("span"); tt.textContent = item.title;
+    const why = document.createElement("small"); why.className = "hidden";
+    t.append(tt, why);
     const s = document.createElement("span"); s.className = "s";
     row.append(n, t, s);
     list.appendChild(row);
     item.el = row;
     item.sEl = s;
+    item.whyEl = why;
     paint(item);
   }
   const modules = new Set(PLAN.map((p) => p.module)).size;
@@ -341,7 +345,10 @@ function paint(item) {
   item.el.classList.toggle("busy", item.status === "busy");
   item.sEl.className = "s " + item.status;
   item.sEl.textContent = item.status === "busy" ? item.note : (LABEL[item.status] || "");
-  if (item.note && item.status !== "busy") item.sEl.title = item.note;
+  // Say why a lesson didn't download, right under its title.
+  const why = ["error", "novideo", "drm"].includes(item.status) && item.note;
+  item.whyEl.textContent = why || "";
+  item.whyEl.className = why ? (item.status === "novideo" ? "novideo" : "") : "hidden";
 }
 function mark(item, status, note = "") { item.status = status; item.note = note; paint(item); updateOverall(); }
 
@@ -363,6 +370,7 @@ async function captureStream(url) {
   };
   chrome.webRequest.onBeforeRequest.addListener(onReq, { urls: ["<all_urls>"], tabId: tab.id });
   let focused = false;
+  let wasActive = null;
   try {
     await chrome.tabs.update(tab.id, { url });
     const t0 = Date.now();
@@ -379,6 +387,7 @@ async function captureStream(url) {
       if (!found.length && !focused && el > 14000) {
         focused = true;
         try {
+          [wasActive] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
           await chrome.tabs.update(tab.id, { active: true });
           await sleep(800);
           await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: nudgePlay });
@@ -389,7 +398,7 @@ async function captureStream(url) {
   } finally {
     chrome.webRequest.onBeforeRequest.removeListener(onReq);
     try { await chrome.tabs.remove(tab.id); } catch (e) {}
-    if (focused && MY_TAB) { try { await chrome.tabs.update(MY_TAB.id, { active: true }); } catch (e) {} }
+    if (focused && wasActive && wasActive.id !== tab.id) { try { await chrome.tabs.update(wasActive.id, { active: true }); } catch (e) {} }
   }
 }
 
@@ -452,6 +461,7 @@ async function run() {
   if (RUNNING) return;
   RUNNING = true;
   STOP = false;
+  $("backBtn").disabled = true;
   show("startBtn", false); show("retryBtn", false); show("stopBtn"); show("progress"); show("summary", false); show("runError", false);
   $("stopBtn").disabled = false;
   $("stopBtn").textContent = "Stop after this lesson";
@@ -459,6 +469,15 @@ async function run() {
   const course = $("course").value.trim() || "Course";
   const quality = $("quality").value;
   let missedClicks = 0;
+  let sameErr = { msg: "", n: 0 }; // the same failure over and over = something global is wrong
+  const failed = (item, status, msg) => {
+    mark(item, status, msg);
+    sameErr = sameErr.msg === msg ? { msg, n: sameErr.n + 1 } : { msg, n: 1 };
+    if (status === "error" && sameErr.n >= 3) {
+      STOP = true;
+      showError(`Stopped: the last 3 lessons all failed with “${msg}” — fix that, then press Continue.`);
+    }
+  };
   updateOverall();
 
   for (const item of PLAN) {
@@ -492,11 +511,17 @@ async function run() {
 
       mark(item, "busy", "starting download…");
       const { r, d } = await mPost(BASE, "/course/item", { ...body, url: stream, referer });
-      if (!r.ok) { mark(item, /DRM/.test((d && d.error) || "") ? "drm" : "error", (d && d.error) || "Couldn't start."); continue; }
+      if (r.status === 404) { mark(item, "pending"); STOP = true; outdated(); break; }
+      if (!r.ok) {
+        const msg = (d && d.error) || `Manifest couldn't start it (HTTP ${r.status}).`;
+        if (/DRM/.test(msg)) mark(item, "drm", msg); else failed(item, "error", msg);
+        continue;
+      }
       if (d.skipped) { mark(item, "skipped"); continue; }
       const res = await waitJob(d.job_id, item);
-      if (res.ok) mark(item, "done");
-      else mark(item, /DRM/.test(res.error) ? "drm" : "error", res.error);
+      if (res.ok) { mark(item, "done"); sameErr = { msg: "", n: 0 }; }
+      else if (/DRM/.test(res.error)) mark(item, "drm", res.error);
+      else failed(item, "error", res.error);
     } catch (e) {
       // Manifest probably closed: stop cleanly so a re-run can resume.
       mark(item, "error", "Couldn't reach Manifest — is it still open?");
@@ -509,6 +534,7 @@ async function run() {
 
 function finish() {
   RUNNING = false;
+  $("backBtn").disabled = false;
   show("stopBtn", false);
   $("course").disabled = false; $("quality").disabled = false;
   const c = (s) => PLAN.filter((p) => p.status === s).length;
@@ -520,7 +546,7 @@ function finish() {
   if (c("error")) lines.push(`✕ ${c("error")} failed`);
   if (c("novideo")) lines.push(`— ${c("novideo")} had no video (text or file lessons)`);
   if (c("drm")) lines.push(`🔒 ${c("drm")} are DRM-protected and can't be downloaded`);
-  if (pending) lines.push(`⏸ ${pending} not started — press Start to continue`);
+  if (pending) lines.push(`⏸ ${pending} not started — press Continue to pick up from here`);
   $("summary").innerHTML = "";
   lines.forEach((l) => { const d = document.createElement("div"); d.textContent = l; $("summary").appendChild(d); });
   show("summary");
@@ -532,10 +558,19 @@ function finish() {
   if (c("done") || c("skipped")) show("openBtn");
 }
 
+/** The open Manifest app is older than this extension (no course routes yet). */
+function outdated() {
+  for (const id of ["scanning", "setup", "progress", "fatal", "offline"]) show(id, false);
+  show("outdated");
+}
+async function courseApiReady() {
+  try { const { r } = await mPost(BASE, "/course/exists", {}); return r.status !== 404; } catch (e) { return false; }
+}
+
 async function init() {
-  MY_TAB = await chrome.tabs.getCurrent();
   BASE = await manifestBase();
   if (!BASE) { show("scanning", false); show("offline"); return; }
+  if (!(await courseApiReady())) { outdated(); return; }
   if (!Number.isFinite(SRC_TAB)) { fatal("Open a lesson in the course, then start this from the Manifest button."); return; }
   try {
     const src = await chrome.tabs.get(SRC_TAB);
@@ -577,6 +612,22 @@ function copyScan() {
   });
 }
 
+if (IS_PANEL) {
+  document.body.classList.add("in-panel");
+  $("keepWhat").textContent = "this panel";
+  show("backBtn");
+}
+$("backBtn").onclick = () => { if (!RUNNING) location.href = chrome.runtime.getURL("popup.html?panel=1"); };
+$("recheckBtn").onclick = async () => {
+  $("recheckBtn").disabled = true;
+  BASE = await manifestBase();
+  const ok = BASE && (await courseApiReady());
+  $("recheckBtn").disabled = false;
+  if (!ok) { $("recheckBtn").textContent = BASE ? "Still the old version — quit it fully (⌘Q)" : "Manifest isn't open"; return; }
+  show("outdated", false);
+  if (PLAN.length) { show("setup"); show("progress"); finish(); } // was mid-run: resume from here
+  else { show("scanning"); init(); }
+};
 $("startBtn").onclick = () => run();
 $("stopBtn").onclick = () => { STOP = true; $("stopBtn").disabled = true; $("stopBtn").textContent = "Stopping after this lesson…"; };
 $("retryBtn").onclick = () => {

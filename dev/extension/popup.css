@@ -94,3 +94,8 @@ header { display: flex; align-items: center; justify-content: space-between; mar
 
 .course { margin-top: 12px; background: transparent; border-style: dashed; color: var(--muted); }
 .course:hover { color: var(--text); border-color: rgba(120,210,255,0.5); }
+
+/* Docked side panel: fill its width (the user can resize it) and use the height. */
+body.in-panel { width: auto; min-height: 100vh; }
+body.in-panel .formats { max-height: none; }
+body.in-panel .meta img { width: 132px; height: 74px; }

@@ -1,9 +1,10 @@
 # Manifest — Browser Extension
 
 Download the video on your current tab with your local **Manifest** app — no
-copy‑paste, no app window. Click the toolbar button on any video page, pick a
-quality (or "Best quality" / "Audio" / "Transcript"), and Manifest saves it to
-your Downloads folder. There's also a right‑click **"Download with Manifest"** on
+copy‑paste, no app window. Click the toolbar button and Manifest opens as a
+**side panel** that stays docked while you switch tabs or apps and follows
+whichever tab you're on. Pick a quality (or "Best quality" / "Audio" /
+"Transcript") and Manifest saves it to your Downloads folder. There's also a right‑click **"Download with Manifest"** on
 links and videos.
 
 > **Manifest must be running** (it does the actual downloading, with your cookies
@@ -22,16 +23,20 @@ That's it. Open a video page, click the Manifest icon, and download.
 ## Download a whole course
 
 On a course platform (e.g. Whop), open any lesson and click the Manifest button →
-**📚 Download the whole course…**. A Course Download page opens:
+**📚 Download the whole course…**. The panel switches to Course Download (← goes back):
 
 1. It scans the course's lesson list (opening collapsed modules as it goes) and
    shows you every module and lesson — check it matches before starting.
 2. Pick a quality cap (1080p / 720p / 480p / best) and the folder name.
-3. **Download all lessons**: each lesson is opened in a background tab just long
-   enough to catch its video stream, then Manifest saves it to
+3. **Download all lessons**: each lesson is opened (clicked through in the course
+   tab on sites like Whop, or in a background tab where lessons are links) just
+   long enough to catch its video stream, then Manifest saves it to
    `Downloads/<Course>/<NN - Module>/<NN - Lesson>.mp4`. One lesson at a time.
 
-Keep that tab, Chrome and Manifest open while it runs. It's **resumable** — stop
+Keep the panel, Chrome and Manifest open while it runs. If the same error hits
+3 lessons in a row it stops and shows why, and each failed lesson shows its reason.
+If it says **Manifest needs a restart**, the open app is older than the extension —
+quit it fully (⌘Q) and reopen it. It's **resumable** — stop
 it, close it, lose Wi‑Fi: start again and lessons already saved are skipped.
 Text/file lessons are marked "no video"; DRM‑protected lessons are marked 🔒 and
 skipped (Manifest won't decrypt protected video). If the lesson list looks wrong,

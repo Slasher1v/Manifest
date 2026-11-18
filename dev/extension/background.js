@@ -2,6 +2,15 @@
 
 importScripts("common.js"); // manifestBase, mPost, mGet, sleep, STREAM_RE, pickStream, cleanTitle
 
+/* ---------- toolbar button opens a side panel that stays open ---------- */
+// A normal popup closes the moment you click away (another tab, alt-tab). The side
+// panel stays docked and follows whichever tab you're on. Browsers without side
+// panels keep the classic popup from manifest.json.
+if (chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
+  chrome.action.setPopup({ popup: "" });
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+}
+
 /* ---------- feedback: toolbar badge (always visible) + notification (if allowed) ---------- */
 const BADGE = { busy: ["…", "#3a97ff"], dl: ["↓", "#3a97ff"], ok: ["✓", "#2ebe6e"], err: ["!", "#e5484d"] };
 function badge(tabId, state, title) {
@@ -34,6 +43,8 @@ chrome.webRequest.onBeforeRequest.addListener((d) => {
     if (!list.includes(d.url)) {
       list.push(d.url);
       await chrome.storage.session.set({ [key(d.tabId)]: list.slice(-20) });
+      // Let an open side panel know (e.g. you just pressed play on a Whop lesson).
+      chrome.runtime.sendMessage({ type: "stream-captured", tabId: d.tabId }).catch(() => {});
     }
   });
 }, { urls: ["<all_urls>"] });

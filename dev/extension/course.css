@@ -32,8 +32,8 @@ input, select {
 }
 input:focus, select:focus { border-color: rgba(120,210,255,0.6); }
 select option { background: #13203a; }
-.row { display: flex; gap: 16px; align-items: flex-end; margin: 14px 0 6px; }
-.row > div:first-child { flex: 0 0 240px; }
+.row { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-end; margin: 14px 0 6px; }
+.row > div:first-child { flex: 0 1 240px; min-width: 180px; }
 .counts { color: var(--text); font-size: 14px; font-weight: 600; padding-bottom: 10px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .btn { border: 1px solid var(--border-hi); cursor: pointer; font-size: 14px; font-weight: 600;
@@ -71,3 +71,19 @@ select option { background: #13203a; }
   padding: 11px 13px; font-size: 13px; line-height: 1.5; margin: 12px 0 0; }
 .err { color: var(--red); font-size: 13px; margin-top: 12px; background: rgba(255,111,111,0.08);
   border: 1px solid rgba(255,111,111,0.28); padding: 10px 12px; border-radius: 10px; }
+.lesson .t small { display: block; color: var(--red); font-size: 12px; white-space: normal; margin-top: 2px; }
+.lesson .t small.novideo { color: var(--amber); }
+.back { background: none; border: 1px solid var(--border); color: var(--text); border-radius: 9px;
+  width: 30px; height: 28px; cursor: pointer; font-size: 15px; align-self: center; }
+.back:hover { background: rgba(255,255,255,0.1); }
+.back:disabled { opacity: .35; cursor: default; }
+
+/* Docked in the side panel: narrow column. */
+body.in-panel .wrap { padding: 16px 14px 60px; }
+body.in-panel header { margin-bottom: 12px; }
+body.in-panel .logo { font-size: 18px; }
+body.in-panel .card { padding: 14px; border-radius: 14px; }
+body.in-panel .module.card { padding: 12px 8px; }
+body.in-panel .lesson { padding: 7px 8px; font-size: 13px; }
+body.in-panel .actions .btn { flex: 1 1 auto; }
+body.in-panel .btn-ghost { margin-left: 0; }
