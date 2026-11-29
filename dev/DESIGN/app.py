@@ -182,7 +182,34 @@ def _friendly_error(msg):
 
 def _looks_like_cookie_failure(msg):
     m = _clean(msg).lower()
-    return "dpapi" in m or "failed to decrypt" in m or "could not copy" in m
+    return (
+        "dpapi" in m
+        or "failed to decrypt" in m
+        or "could not copy" in m
+        # macOS 27+ silently refuses other apps access to the browser's folder.
+        # yt-dlp skips folders it can't read, so it reports the cookies as missing.
+        # (Also what you get when the chosen browser just isn't installed.)
+        or ("could not find" in m and "cookies database" in m)
+    )
+
+
+def _cookie_warning():
+    """What to tell the user when we had to carry on without browser cookies."""
+    if sys.platform == "darwin":
+        return (
+            "Manifest couldn't use your browser sign-in, so it's only showing "
+            "what's publicly available. Private, members-only and age-gated "
+            "videos (and some HD) may be missing. macOS 27 and later block "
+            "apps from reading other apps' browser data."
+        )
+    return (
+        "Couldn't read your browser cookies (Chromium-based browsers on "
+        "Windows — Chrome, Brave, Edge, Opera, Vivaldi — encrypt cookies "
+        "since Chrome 127). Showing what's publicly available; HD on "
+        "YouTube and age-gated content may be missing.\n"
+        "For full access: install Firefox + sign in there, OR export a "
+        "cookies.txt from your browser and set MANIFEST_COOKIES_FILE."
+    )
 
 
 def _base_ydl_opts(referer=None):
@@ -212,22 +239,29 @@ def _base_ydl_opts(referer=None):
     return opts
 
 
-def _extract_with_fallback(url, opts):
-    """Try ydl.extract_info; if it fails because we can't read browser cookies,
-    retry once with cookies disabled so the user at least sees what's publicly
-    available. Returns (info, cookie_fallback_used: bool)."""
+def _extract_with_fallback(url, opts, download=False):
+    """Run ydl.extract_info; if it fails because we can't read browser cookies,
+    retry once with cookies disabled so public videos still work.
+    Returns (info, cookie_fallback_used: bool)."""
     try:
         with YoutubeDL(opts) as ydl:
-            return ydl.extract_info(url, download=False), False
+            return ydl.extract_info(url, download=download), False
     except DownloadError as e:
         if not _looks_like_cookie_failure(str(e)):
             raise
         if not ("cookiesfrombrowser" in opts or "cookiefile" in opts):
             raise
-        # Strip cookies and retry once.
-        retry_opts = {k: v for k, v in opts.items() if k not in ("cookiesfrombrowser", "cookiefile")}
+    # Strip cookies and retry once.
+    retry_opts = {k: v for k, v in opts.items() if k not in ("cookiesfrombrowser", "cookiefile")}
+    try:
         with YoutubeDL(retry_opts) as ydl:
-            return ydl.extract_info(url, download=False), True
+            return ydl.extract_info(url, download=download), True
+    except DownloadError as e:
+        # Report the real problem, plus the fact that we weren't signed in.
+        raise DownloadError(
+            f"{e}\n\nNote: Manifest couldn't use your browser sign-in, so "
+            "anything that needs a login won't work."
+        ) from e
 
 
 def extract_info(url, referer=None, title=None):
@@ -314,14 +348,7 @@ def extract_info(url, referer=None, title=None):
         "has_transcript": _has_transcript(info),
     }
     if cookie_fallback:
-        result["warning"] = (
-            "Couldn't read your browser cookies (Chromium-based browsers on "
-            "Windows — Chrome, Brave, Edge, Opera, Vivaldi — encrypt cookies "
-            "since Chrome 127). Showing what's publicly available; HD on "
-            "YouTube and age-gated content may be missing.\n"
-            "For full access: install Firefox + sign in there, OR export a "
-            "cookies.txt from your browser and set MANIFEST_COOKIES_FILE."
-        )
+        result["warning"] = _cookie_warning()
     return result
 
 
@@ -385,19 +412,9 @@ def _clip_tag(start, end):
 
 
 def _ydl_download(opts, url):
-    """Download one URL, retrying once without cookies if the browser cookie
-    store can't be read (Windows Chrome 127+). Returns the info dict."""
-    try:
-        with YoutubeDL(opts) as ydl:
-            return ydl.extract_info(url, download=True)
-    except DownloadError as e:
-        if _looks_like_cookie_failure(str(e)) and (
-            "cookiesfrombrowser" in opts or "cookiefile" in opts
-        ):
-            retry = {k: v for k, v in opts.items() if k not in ("cookiesfrombrowser", "cookiefile")}
-            with YoutubeDL(retry) as ydl:
-                return ydl.extract_info(url, download=True)
-        raise
+    """Download one URL, retrying once without cookies if the browser's cookie
+    store can't be read. Returns the info dict."""
+    return _extract_with_fallback(url, opts, download=True)[0]
 
 
 # --------------------------------------------------------------------------- #
@@ -456,8 +473,7 @@ def fetch_transcript(url, preferred_lang=None):
     """Download just the captions for a URL and return them as plain text.
     Returns (title, lang, is_auto, text). Raises with a friendly message if
     the video has no transcript."""
-    with YoutubeDL(_base_ydl_opts()) as ydl:
-        info = ydl.extract_info(url, download=False)
+    info, _ = _extract_with_fallback(url, _base_ydl_opts())
     if info.get("_type") == "playlist" and info.get("entries"):
         info = info["entries"][0]
 
