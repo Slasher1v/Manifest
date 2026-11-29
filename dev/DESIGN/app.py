@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import uuid
+from email.message import Message
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -24,7 +25,8 @@ from flask import (
     request,
     send_file,
 )
-from yt_dlp import YoutubeDL
+import yt_dlp
+from yt_dlp.networking import Request
 from yt_dlp.utils import DownloadError, download_range_func
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -177,6 +179,19 @@ def _friendly_error(msg):
             "to prevent downloading, so Manifest can't save it. Ask the creator "
             "for a downloadable copy, or check if the platform offers offline viewing."
         )
+    if "blob url" in clean.lower():
+        return (
+            "Links starting with \"blob:\" point to something in your browser's "
+            "memory, so that link only works inside the browser. Use the site's "
+            "own Download button to save the file instead."
+        )
+    m = re.search(r"\[generic\].*Unable to download webpage: HTTP Error (401|403|410)", clean)
+    if m:
+        return (
+            f"The site refused that link (error {m.group(1)}). It may have expired "
+            "or need you to be signed in. Copy a fresh download link and paste it "
+            "straight away. If it still fails, use the site's own Download button."
+        )
     return f"Couldn't read that link: {clean}"
 
 
@@ -239,6 +254,82 @@ def _base_ydl_opts(referer=None):
     return opts
 
 
+# --------------------------------------------------------------------------- #
+# Direct file links (e.g. "Copy link address" on a site's Download button).
+# These often have no extension, a generic type like application/octet-stream,
+# and the real filename only in the Content-Disposition header, which yt-dlp
+# doesn't use for generic types (it saves them as ".unknown_video").
+# --------------------------------------------------------------------------- #
+AUDIO_EXTS = {"mp3", "wav", "m4a", "aac", "flac", "ogg", "oga", "opus", "aiff", "aif", "wma", "weba", "mka"}
+VIDEO_EXTS = {"mp4", "m4v", "mov", "webm", "mkv", "avi", "flv", "wmv", "mpg", "mpeg", "ts", "3gp", "ogv"}
+MEDIA_EXTS = AUDIO_EXTS | VIDEO_EXTS
+
+
+def _header_filename(headers):
+    """(name, ext) the server suggests via Content-Disposition, or (None, None)."""
+    value = headers.get("Content-Disposition")
+    if not value:
+        return None, None
+    msg = Message()
+    msg["Content-Disposition"] = value
+    # Servers control this, so keep only the last path component.
+    filename = re.split(r"[\\/]", msg.get_filename() or "")[-1]
+    name, ext = os.path.splitext(filename)
+    return name.strip() or None, ext.lstrip(".").lower() or None
+
+
+def _sniff_ext(head):
+    """Recognise a media file from its first bytes; None if it isn't one we know."""
+    if head[:4] == b"RIFF":
+        return {b"WAVE": "wav", b"AVI ": "avi"}.get(head[8:12])
+    if head[4:8] == b"ftyp":
+        return {b"M4A ": "m4a", b"M4B ": "m4a", b"qt  ": "mov"}.get(head[8:12], "mp4")
+    if head[:3] == b"ID3":
+        return "mp3"
+    if len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0:
+        return "aac" if head[1] & 0x06 == 0 else "mp3"
+    return {b"fLaC": "flac", b"OggS": "ogg", b"\x1aE\xdf\xa3": "webm"}.get(head[:4])
+
+
+class YoutubeDL(yt_dlp.YoutubeDL):
+    """yt-dlp, plus the real name and type of direct file links."""
+
+    _last_filename = (None, None)
+
+    def urlopen(self, req):
+        resp = super().urlopen(req)
+        self._last_filename = _header_filename(resp.headers)
+        return resp
+
+    def process_video_result(self, info_dict, download=True):
+        if info_dict.get("direct") and info_dict.get("extractor_key") == "Generic":
+            self._describe_direct_file(info_dict)
+        return super().process_video_result(info_dict, download=download)
+
+    def _describe_direct_file(self, info):
+        formats = info.get("formats") or [info]
+        if len(formats) != 1:
+            return
+        fmt = formats[0]
+        name, ext = self._last_filename
+        if name:
+            info["title"] = name
+        if fmt.get("ext") in MEDIA_EXTS:
+            return
+        if ext not in MEDIA_EXTS:
+            ext = self._sniff_link(fmt["url"], info.get("http_headers"))
+        if ext:
+            fmt["ext"] = info["ext"] = ext
+
+    def _sniff_link(self, url, headers):
+        try:
+            req = Request(url, headers={**(headers or {}), "Range": "bytes=0-63"})
+            with self.urlopen(req) as resp:
+                return _sniff_ext(resp.read(64))
+        except Exception:  # noqa: BLE001 — only a hint; the download reports real errors
+            return None
+
+
 def _extract_with_fallback(url, opts, download=False):
     """Run ydl.extract_info; if it fails because we can't read browser cookies,
     retry once with cookies disabled so public videos still work.
@@ -277,7 +368,8 @@ def extract_info(url, referer=None, title=None):
     formats = []
     seen = set()
     drm_seen = False
-    for f in info.get("formats", []):
+    # A direct file with a generic type has no format list: it *is* the format.
+    for f in info.get("formats") or ([info] if info.get("direct") else []):
         if f.get("has_drm"):
             drm_seen = True  # encrypted by the platform — never offered
             continue
@@ -301,6 +393,10 @@ def extract_info(url, referer=None, title=None):
             abr = f.get("abr")
             label = f"audio {int(abr)}kbps" if abr else "audio"
             kind = "audio"
+        elif info.get("direct") and f.get("ext") in MEDIA_EXTS:
+            # A plain file link: yt-dlp doesn't know its codecs, so go by type.
+            is_audio = f.get("vcodec") == "none" or f["ext"] in AUDIO_EXTS
+            label = kind = "audio" if is_audio else "video"
         else:
             continue
 
@@ -334,6 +430,8 @@ def extract_info(url, referer=None, title=None):
     formats.sort(key=sort_key)
     if not formats and drm_seen:
         raise DownloadError("This video is DRM protected")
+    if not formats and info.get("direct"):
+        raise DownloadError("That link isn't an audio or video file.")
 
     result = {
         "id": info.get("id"),
@@ -729,7 +827,8 @@ def _run_multi_download(job_id, urls, folder_name):
                 info = info["entries"][0]
             completed.append(info.get("title") or url)
         except Exception as e:  # noqa: BLE001 — one bad link shouldn't kill the batch
-            failed.append({"url": url, "error": _clean(str(e))})
+            error = _friendly_error(str(e)) if isinstance(e, DownloadError) else _clean(str(e))
+            failed.append({"url": url, "error": error})
         with JOBS_LOCK:
             JOBS[job_id].update({"completed": list(completed), "failed": list(failed)})
 
