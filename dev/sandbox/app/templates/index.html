@@ -87,6 +87,13 @@
     border-color: rgba(120, 210, 255, 0.6); background: rgba(255, 255, 255, 0.09);
   }
   textarea { resize: vertical; min-height: 108px; line-height: 1.5; }
+  select {
+    width: 100%; background: rgba(255, 255, 255, 0.06); border: 1px solid var(--border);
+    color: var(--text); padding: 14px 16px; border-radius: 14px; font-size: 15px;
+    outline: none; font-family: inherit; cursor: pointer;
+  }
+  select:focus { border-color: rgba(120, 210, 255, 0.6); }
+  select option { background: #141b2b; color: var(--text); }
 
   .searchbar { display: flex; gap: 10px; }
   .searchbar input { flex: 1; }
@@ -233,9 +240,17 @@
       <div class="glass card stack">
         <textarea id="multiUrls" placeholder="Paste one link per line…&#10;https://…&#10;https://…&#10;https://…"></textarea>
         <input id="folderName" type="text" placeholder="Folder name for these videos (e.g. Road Trip Playlist)" autocomplete="off" />
+        <select id="multiQuality" aria-label="Format for every link">
+          <option value="best" selected>Best · plays everywhere (MP4, H.264)</option>
+          <option value="1080">1080p · plays everywhere</option>
+          <option value="720">720p · plays everywhere</option>
+          <option value="480">480p · plays everywhere</option>
+          <option value="max">Highest, up to 4K (AV1/VP9: may need converting)</option>
+          <option value="audio">Audio only (MP3)</option>
+        </select>
         <button id="multiBtn" class="btn btn-primary btn-block">⬇ Download all</button>
       </div>
-      <div class="hint">Manifest makes a new folder by that name inside your <code>Downloads</code> and saves every video (best quality) into it.</div>
+      <div class="hint">Manifest makes a new folder by that name inside your <code>Downloads</code> and saves every link into it in the format you pick.</div>
     </div>
 
     <div id="errorBox" class="error hidden"></div>
@@ -503,7 +518,7 @@ async function startMultiDownload() {
   try {
     const res = await fetch("/download_multi", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ urls, folder }),
+      body: JSON.stringify({ urls, folder, quality: $("multiQuality").value }),
     });
     const data = await res.json();
     if (!res.ok) { showError(data.error || "Could not start downloads."); return; }

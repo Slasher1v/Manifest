@@ -729,13 +729,31 @@ def _course_dest(b):
     return folder / f"{li:02d} - {title}.mp4"
 
 
+# Video that plays everywhere (QuickTime, Premiere, After Effects, phones):
+# H.264 video + AAC audio. Sites like YouTube rank AV1/VP9 + Opus higher, and
+# those land in an .mp4 that many Macs and editors can't play.
+_H264 = "[vcodec^=avc1]"
+_AAC = "[acodec^=mp4a]"
+
+
 def _quality_selector(quality):
-    """'best' → best available; '720' / '720p' → best at or below that height."""
-    digits = "".join(c for c in str(quality or "") if c.isdigit())
-    if not digits:
+    """'best' (default) → best H.264/AAC, else best available; '720' / '720p' →
+    the same at or below that height; 'max' → highest quality in any codec."""
+    q = str(quality or "").lower()
+    if q == "max":
         return "bv*+ba/b"
-    h = int(digits)
-    return f"bv*[height<={h}]+ba/b[height<={h}]/bv*+ba/b"
+    digits = "".join(c for c in q if c.isdigit())
+    cap = f"[height<={int(digits)}]" if digits else ""
+    return (
+        f"bv*{_H264}{cap}+ba{_AAC}/b{_H264}{cap}"  # plays everywhere
+        f"/bv*{cap}+ba/b{cap}"                    # site has no H.264 at that size
+        "/bv*+ba/b"
+    )
+
+
+def _video_only_selector(format_id):
+    """A video-only stream the user picked, plus audio — AAC where possible."""
+    return f"{format_id}+ba{_AAC}/{format_id}+ba/{format_id}"
 
 
 def _run_course_item(job_id, url, referer, selector, dest):
@@ -793,8 +811,9 @@ def _multi_hook(job_id):
     return hook
 
 
-def _run_multi_download(job_id, urls, folder_name):
-    """Download several URLs (best quality) into one user-named folder."""
+def _run_multi_download(job_id, urls, folder_name, quality=None):
+    """Download several URLs into one user-named folder. `quality` is one of
+    'best' (default), '1080' / '720' / '480', 'max' or 'audio' (MP3)."""
     safe_folder = _sanitize_name(folder_name, fallback="Manifest Batch", limit=100)
     try:
         SAVE_DIR.mkdir(parents=True, exist_ok=True)
@@ -816,11 +835,17 @@ def _run_multi_download(job_id, urls, folder_name):
         opts.update(
             {
                 "outtmpl": str(target / "%(title).150B.%(ext)s"),
-                "format": "bv*+ba/b",  # best video+audio, fall back to best single
+                "format": _quality_selector(quality),
                 "merge_output_format": "mp4",
                 "progress_hooks": [_multi_hook(job_id)],
             }
         )
+        if quality == "audio":
+            opts["format"] = "ba/b"
+            opts.pop("merge_output_format")
+            opts["postprocessors"] = [
+                {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "0"}
+            ]
         try:
             info = _ydl_download(opts, url)
             if info.get("_type") == "playlist" and info.get("entries"):
@@ -983,7 +1008,7 @@ def download():
         selector = format_id
     elif kind == "video-only":
         # Pair the chosen video-only stream with the best available audio.
-        selector = f"{format_id}+bestaudio/{format_id}"
+        selector = _video_only_selector(format_id)
     else:
         # Progressive stream already has audio.
         selector = format_id
@@ -1100,7 +1125,7 @@ def download_multi():
 
     t = threading.Thread(
         target=_run_multi_download,
-        args=(job_id, urls, folder),
+        args=(job_id, urls, folder, body.get("quality")),
         daemon=True,
     )
     t.start()
